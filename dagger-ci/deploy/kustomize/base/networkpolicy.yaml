@@ -1,0 +1,17 @@
+# Only HTTP on 8080 is allowed in, and nothing is allowed out: the app makes
+# no outbound calls.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagger-ci-hello
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagger-ci-hello
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP

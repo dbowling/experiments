@@ -1,0 +1,14 @@
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "dagger-ci-hello.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dagger-ci-hello.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "dagger-ci-hello.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,0 +1,6 @@
+{{ include "dagger-ci-hello.fullname" . }} is running {{ include "dagger-ci-hello.image" . }}.
+
+Try it:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "dagger-ci-hello.fullname" . }} 8080:{{ .Values.service.port }}
+  curl http://localhost:8080/

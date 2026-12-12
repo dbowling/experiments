@@ -1,0 +1,78 @@
+# Build, bundle and scan the dagger-ci experiment with Dagger. Everything
+# interesting happens in dagger-ci/ci (the Dagger module); this workflow only
+# calls it, so `dagger call ci` on a laptop does exactly the same thing.
+name: dagger-ci
+
+on:
+  pull_request:
+    paths:
+      - "dagger-ci/**"
+      - ".github/workflows/dagger-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "dagger-ci/**"
+      - ".github/workflows/dagger-ci.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the image and Helm chart to ttl.sh (deleted after 24h)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dagger-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pipeline:
+    name: Build, bundle, scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Work out version and whether to publish
+        id: meta
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Pushes to main publish; pull requests never do; a manual run
+          # publishes only when asked.
+          PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
+        run: |
+          echo "version=0.1.0-g${SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "revision=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+
+      - name: Run the Dagger pipeline
+        uses: dagger/dagger-for-github@v8.4.1
+        with:
+          version: "v0.21.12"
+          workdir: dagger-ci
+          verb: call
+          args: >-
+            --app-version=${{ steps.meta.outputs.version }}
+            --revision=${{ steps.meta.outputs.revision }}
+            ci --publish=${{ steps.meta.outputs.publish }}
+            export --path=dist
+
+      - name: Write job summary
+        if: always()
+        run: |
+          if [ -f dagger-ci/dist/summary.md ]; then
+            cat dagger-ci/dist/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload bundles and reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: dagger-ci-${{ steps.meta.outputs.version }}
+          path: dagger-ci/dist
+          if-no-files-found: error
+          retention-days: 7

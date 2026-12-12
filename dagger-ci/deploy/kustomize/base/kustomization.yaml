@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Overlays set the namespace; this one only keeps `kustomize build base` valid.
+namespace: dagger-ci-hello
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: dagger-ci-hello
+      app.kubernetes.io/part-of: dagger-ci
+      app.kubernetes.io/managed-by: kustomize
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
