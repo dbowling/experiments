@@ -124,9 +124,9 @@ data for a `pkg:generic` package. So:
 The deciding point is that callers only say *what* to build. The README's
 [future-state section](README.md#future-state-native-runners-with-the-same-settings)
 shows how the shared workflow can move to native runners without any caller
-changing a line. Earlier I said native runners would need intermediate images
-in a registry, even on pull requests. Because the jobs already pass OCI layouts
-as artifacts, a merge job can assemble the index without one.
+changing a line. Native runners don't need a registry for the per-platform
+images, even on pull requests: the jobs already pass OCI layouts as artifacts,
+so a merge job can assemble the index without one.
 
 The smoke test runs each platform's image with `docker run`. To get it into
 the daemon, the build step loads each platform from the build cache. Those are

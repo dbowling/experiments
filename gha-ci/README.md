@@ -203,8 +203,8 @@ time), and your files end the job unchanged.
 
 Each job writes a summary to the run's page on GitHub. Only signed-in users
 see them, so the ones from the publish run in the screenshot above are copied
-here. I produced them by running the same summary steps against that run's
-artifacts and published image; the numbers and digests are the run's own.
+here. They were produced by running the same summary steps against that run's
+artifacts and published image, so the numbers and digests are the run's own.
 Two differences:
 
 - The Kyverno summary names the policy folders as paths in this repository. On
