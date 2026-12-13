@@ -16,12 +16,16 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish the image and Helm chart to ttl.sh (deleted after 24h)"
+        description: "Publish and sign the image and Helm chart on ttl.sh (they expire after about an hour)"
         type: boolean
         default: false
 
 permissions:
   contents: read
+  # Lets cosign ask GitHub for an OIDC token, which Sigstore swaps for a
+  # short-lived signing certificate naming this workflow. Pull requests
+  # from forks never get it.
+  id-token: write
 
 concurrency:
   group: dagger-ci-${{ github.ref }}
@@ -29,12 +33,12 @@ concurrency:
 
 jobs:
   pipeline:
-    name: Build, bundle, scan
+    name: Build, bundle, scan, sign
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Check out
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
@@ -49,17 +53,24 @@ jobs:
           echo "version=0.1.0-g${SHA:0:7}" >> "$GITHUB_OUTPUT"
           echo "revision=${SHA}" >> "$GITHUB_OUTPUT"
           echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          # Publishing signs keylessly. Dagger reads both values from the
+          # environment as secrets, so they never reach the logs.
+          if [ "$PUBLISH" = true ]; then
+            echo "signing=--oidc-request-url=env://ACTIONS_ID_TOKEN_REQUEST_URL --oidc-request-token=env://ACTIONS_ID_TOKEN_REQUEST_TOKEN" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run the Dagger pipeline
-        uses: dagger/dagger-for-github@v8.4.1
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
+          # Must match engineVersion in dagger-ci/dagger.json; Renovate bumps both together.
           version: "v0.21.12"
           workdir: dagger-ci
           verb: call
           args: >-
             --app-version=${{ steps.meta.outputs.version }}
             --revision=${{ steps.meta.outputs.revision }}
-            ci --publish=${{ steps.meta.outputs.publish }}
+            --repository=${{ github.repository }}
+            ci --publish=${{ steps.meta.outputs.publish }} ${{ steps.meta.outputs.signing }}
             export --path=dist
 
       - name: Write job summary
@@ -70,7 +81,7 @@ jobs:
           fi
 
       - name: Upload bundles and reports
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dagger-ci-${{ steps.meta.outputs.version }}
           path: dagger-ci/dist
