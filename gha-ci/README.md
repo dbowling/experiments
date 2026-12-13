@@ -199,6 +199,171 @@ Set `kustomize-image-name` to that placeholder. For each overlay,
 rendered output points at the image this run built (by digest at publish
 time), and your files end the job unchanged.
 
+## What a run reports
+
+Each job writes a summary to the run's page on GitHub. Only signed-in users
+see them, so the ones from the publish run in the screenshot above are copied
+here. I produced them by running the same summary steps against that run's
+artifacts and published image; the numbers and digests are the run's own.
+Two differences:
+
+- The Kyverno summary names the policy folders as paths in this repository. On
+  GitHub the first one is the folder the action was downloaded to.
+- The publish summary comes from the current `sign-attest`, which also checks
+  the calling repository and prints the SBOM check.
+
+`docker/build-push-action` adds a build summary of its own, which isn't
+copied here.
+
+<details><summary><b>Build</b></summary>
+
+### Image `sha256:a0d418a2db1c6acc937ac4a77ce1507348a7b98611d3e732cb19093b6374936b`
+
+| Platform | Manifest | Compressed size |
+| --- | --- | ---: |
+| `linux/amd64` | `sha256:cea0eced7fc2…` | 52.6 MiB |
+| `linux/arm64` | `sha256:81e1f7164151…` | 53.2 MiB |
+
+</details>
+<details><summary><b>Scan image (linux/amd64)</b></summary>
+
+### Trivy: `image-linux-amd64`
+
+| Findings | Critical | High | Medium | Low | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 0 | 47 | 59 | 70 | 16 |
+| Actionable (excludes vulnerabilities with no fix) | 0 | 0 | 0 | 2 | 0 |
+
+Gate (fails on HIGH,CRITICAL, actionable only): pass
+
+</details>
+<details><summary><b>Scan image (linux/arm64)</b></summary>
+
+### Trivy: `image-linux-arm64`
+
+| Findings | Critical | High | Medium | Low | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 0 | 47 | 59 | 70 | 16 |
+| Actionable (excludes vulnerabilities with no fix) | 0 | 0 | 0 | 2 | 0 |
+
+Gate (fails on HIGH,CRITICAL, actionable only): pass
+
+</details>
+<details><summary><b>Check manifests</b></summary>
+
+### Trivy: `manifests`
+
+| Findings | Critical | High | Medium | Low | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 0 | 0 | 3 | 0 | 0 |
+| Actionable (excludes vulnerabilities with no fix) | 0 | 0 | 3 | 0 | 0 |
+
+Gate (fails on HIGH,CRITICAL, actionable only): pass
+
+### Kyverno policy check
+
+Policies: `.github/actions/policy-check/policies` `gha-ci/policies` 
+
+<details><summary><code>helm.yaml</code>: pass</summary>
+
+```
+
+Applying 5 policy rule(s) to 3 resource(s)...
+
+pass: 5, fail: 0, warn: 0, error: 0, skip: 0 
+```
+</details>
+
+<details><summary><code>kustomize-dev.yaml</code>: pass</summary>
+
+```
+
+Applying 5 policy rule(s) to 4 resource(s)...
+
+pass: 5, fail: 0, warn: 0, error: 0, skip: 0 
+```
+</details>
+
+<details><summary><code>kustomize-prod.yaml</code>: pass</summary>
+
+```
+
+Applying 5 policy rule(s) to 4 resource(s)...
+
+pass: 5, fail: 0, warn: 0, error: 0, skip: 0 
+```
+</details>
+
+</details>
+<details><summary><b>Scan source</b></summary>
+
+### Trivy: `source`
+
+| Findings | Critical | High | Medium | Low | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 0 | 0 | 0 | 0 | 0 |
+| Actionable (excludes vulnerabilities with no fix) | 0 | 0 | 0 | 0 | 0 |
+
+Gate (fails on HIGH,CRITICAL, actionable only): pass
+
+</details>
+<details><summary><b>Publish, sign and attest</b></summary>
+
+### Signed `ttl.sh/gha-ci-hello-68cdf6dc@sha256:a0d418a2db1c6acc937ac4a77ce1507348a7b98611d3e732cb19093b6374936b`
+
+Verify it with:
+
+```sh
+cosign verify \
+  --certificate-identity 'https://github.com/dbowling/experiments/.github/workflows/container-ci.yml@refs/heads/claude/funny-planck-gt8ez9' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository dbowling/experiments \
+  ttl.sh/gha-ci-hello-68cdf6dc@sha256:a0d418a2db1c6acc937ac4a77ce1507348a7b98611d3e732cb19093b6374936b
+
+# The SBOMs are attested on each platform manifest:
+for d in sha256:cea0eced7fc28c7a19478c15c644d9c8117adfc29165bf926a40afc1f3ddd630 sha256:81e1f7164151e4c80cb41860564bb438185ef53a813ab8980cdedd68736812ff; do
+  cosign verify-attestation --type cyclonedx \
+    --certificate-identity 'https://github.com/dbowling/experiments/.github/workflows/container-ci.yml@refs/heads/claude/funny-planck-gt8ez9' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-repository dbowling/experiments \
+    "ttl.sh/gha-ci-hello-68cdf6dc@$d" | jq -r .payload | base64 -d | jq '.predicate.components | length'
+done
+```
+
+### Signed `ttl.sh/gha-ci-hello-68cdf6dc/charts/gha-ci-hello@sha256:9f9159caa7a8f6f7f7b52241ecdfa0da71d2a28fc9c916cdbefb43683100a480`
+
+Verify it with:
+
+```sh
+cosign verify \
+  --certificate-identity 'https://github.com/dbowling/experiments/.github/workflows/container-ci.yml@refs/heads/claude/funny-planck-gt8ez9' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository dbowling/experiments \
+  ttl.sh/gha-ci-hello-68cdf6dc/charts/gha-ci-hello@sha256:9f9159caa7a8f6f7f7b52241ecdfa0da71d2a28fc9c916cdbefb43683100a480
+```
+
+### Published
+
+- Image: `ttl.sh/gha-ci-hello-68cdf6dc@sha256:a0d418a2db1c6acc937ac4a77ce1507348a7b98611d3e732cb19093b6374936b` (tag `0.0.0-g466fed4`)
+- Chart: `oci://ttl.sh/gha-ci-hello-68cdf6dc/charts/gha-ci-hello:0.0.0-g466fed4@sha256:9f9159caa7a8f6f7f7b52241ecdfa0da71d2a28fc9c916cdbefb43683100a480`
+- Signed by: `https://github.com/dbowling/experiments/.github/workflows/container-ci.yml@refs/heads/claude/funny-planck-gt8ez9`
+- ttl.sh deletes the image, chart and signatures after 24 hours.
+
+</details>
+
+Reading them:
+
+- **The image scans** find 192 issues in the Debian base, and only two of them
+  have a fix: CVE-2026-135901 (LOW), in Debian's `login.defs` and `passwd`.
+  None of the 47 HIGH findings has a fix yet, so the gate passes. Without
+  `ignore-unfixed`, no build on this base could pass (see
+  [LESSONS.md](LESSONS.md#python-image)).
+- **The three MEDIUM manifest findings** are KSV-0125, one per rendered file:
+  ttl.sh isn't a trusted registry. With a real registry they go away.
+- **The signer** is `…/container-ci.yml@refs/heads/<branch>` because this
+  repository calls the shared workflow with `$/`, which uses the running
+  branch. A caller using `@v1` gets `@refs/tags/v1`.
+
 ## What publishing produces
 
 The image is pushed to `<image>:<version>`; on ttl.sh it expires after 24

@@ -83,15 +83,28 @@ runs:
         IDENTITY: ${{ inputs.certificate-identity }}
       run: |
         set -euo pipefail
-        verify=(--certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+        # The identity names the shared workflow, which any repository can
+        # call, so also check which repository ran it. In a called workflow,
+        # GITHUB_REPOSITORY is the caller's.
+        verify=(--certificate-identity "$IDENTITY"
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com
+                --certificate-github-workflow-repository "$GITHUB_REPOSITORY")
         cosign verify "${verify[@]}" "$SUBJECT" > /dev/null
         echo "Verified the signature on $SUBJECT"
         repo="${SUBJECT%@*}"
+        digests=()
         while read -r digest _; do
           [ -n "$digest" ] || continue
           cosign verify-attestation "${verify[@]}" --type cyclonedx "$repo@$digest" > /dev/null
           echo "Verified the SBOM attestation on $repo@$digest"
+          digests+=("$digest")
         done <<< "$SBOMS"
+        # The same flags, for the commands in the summary, at an indent.
+        flags() {
+          echo "$1--certificate-identity '$IDENTITY' \\"
+          echo "$1--certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+          echo "$1--certificate-github-workflow-repository $GITHUB_REPOSITORY \\"
+        }
         {
           echo "### Signed \`$SUBJECT\`"
           echo
@@ -99,9 +112,17 @@ runs:
           echo
           echo '```sh'
           echo "cosign verify \\"
-          echo "  --certificate-identity '$IDENTITY' \\"
-          echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+          flags "  "
           echo "  $SUBJECT"
+          if [ "${#digests[@]}" -gt 0 ]; then
+            echo
+            echo "# The SBOMs are attested on each platform manifest:"
+            echo "for d in ${digests[*]}; do"
+            echo "  cosign verify-attestation --type cyclonedx \\"
+            flags "    "
+            echo "    \"$repo@\$d\" | jq -r .payload | base64 -d | jq '.predicate.components | length'"
+            echo "done"
+          fi
           echo '```'
           echo
         } >> "$GITHUB_STEP_SUMMARY"

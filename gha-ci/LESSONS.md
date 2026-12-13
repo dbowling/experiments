@@ -201,10 +201,12 @@ and the push use the layout.
   shared repository at the right ref, which needs that ref. GitHub's
   self-repository syntax, `uses: $/.github/actions/…`, resolves to the
   workflow's own repository at the running commit, with no checkout. It was
-  announced in July 2026 and needs runner 2.336.0 or later. CI here confirms
-  it in this repository. That it resolves to the *shared* repository when
-  called from another repository follows from the announcement, but isn't
-  tested here.
+  announced in July 2026 and needs runner 2.336.0 or later. The run log
+  shows `uses: $/.github/actions/policy-check` as
+  `dbowling/experiments/.github/actions/policy-check@<full commit sha>`: the
+  runner fetches it like any remote action, pinned to the commit that's
+  running. So a caller in another repository should get this repository's
+  actions too, but that case isn't tested here.
 - **`with:` can't read `env`.** So the caller names each setting once with a
   YAML anchor and reuses it under `with:`. GitHub has supported anchors and
   aliases since September 2025. Merge keys (`<<:`) aren't supported.
