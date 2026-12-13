@@ -26,6 +26,11 @@ unpacks a JRE from a tarball, are in [LESSONS.md](LESSONS.md).
  └──────────────────────────────┘   └────────────────────────────────────────────────────────┘  chart, sign chart
 ```
 
+A publish run, as GitHub shows it (the scan-image box holds one job per
+platform):
+
+![The job graph of a publish run: unit tests, prepare, then build, check manifests and scan source in parallel, a scan-image matrix of two jobs, then publish, sign and attest. All passed.](docs/run-graph.png)
+
 Pull requests build and scan but never publish. Pushes to the default branch
 publish. A manual run (**Actions › gha-ci › Run workflow**) publishes only when
 you tick **publish**.
@@ -44,6 +49,7 @@ you tick **publish**.
 | `gha-ci/app/` | The example: a Python CLI (uv and click) that prints `hello world`, and its Dockerfile. | **Copy/paste** (as a pattern) |
 | `gha-ci/deploy/helm/gha-ci-hello/` | A Helm chart for a CronJob that runs the CLI. | **Copy/paste** (follow the [values contract](#helm-values-contract)) |
 | `gha-ci/deploy/kustomize/` | A Kustomize base and `dev` and `prod` overlays for the same CronJob. | **Copy/paste** (follow the [image-name contract](#kustomize-image-name-contract)) |
+| `gha-ci/docs/` | Screenshots for this README. | — |
 | `gha-ci/policies/` | Kyverno policies for this repository only, added to the organization defaults. | **Copy/paste** |
 | `.github/dependabot.yml` | Updates for the SHA-pinned actions, the base images and `uv.lock`. | **Copy/paste** |
 | `.github/actionlint.yaml` | Silences actionlint where it hasn't caught up with new syntax (see [LESSONS.md](LESSONS.md#tooling)). | Optional |

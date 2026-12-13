@@ -78,6 +78,10 @@ data for a `pkg:generic` package. So:
   Here `trivy-action` is pinned by commit SHA and Trivy by version in one
   place, the `trivy-scan` action, so a bump is one reviewed change for every
   repository.
+- **"Cache save failed" is harmless.** When two Trivy jobs start together
+  with an empty cache, both try to save the Trivy binary under the same key,
+  and one gets a warning annotation. It happens only on a branch's first run,
+  or after a Trivy version bump.
 - **Fork pull requests can't upload SARIF**: their token has no
   `security-events: write`. The upload step is skipped for them, and the gate
   still runs.
