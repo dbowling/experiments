@@ -1,0 +1,12 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gha-ci-hello
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gha-ci-hello
+  # No ingress or egress rules: the CLI needs no network, so all traffic is denied.
+  policyTypes:
+    - Ingress
+    - Egress

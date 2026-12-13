@@ -1,0 +1,26 @@
+# Organization default: images must name a tag or digest, and the tag can't be
+# `latest`. CI renders by tag for pull requests and by digest once published.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow the latest tag
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, daemonsets, jobs, cronjobs]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    # The part after the last "/" must contain ":" (a tag) or "@" (a digest).
+    - expression: "object.spec.containers.all(c, c.image.contains('@') || c.image.split('/')[c.image.split('/').size() - 1].contains(':'))"
+      message: Images must name a tag or a digest.
+    - expression: "object.spec.containers.all(c, !c.image.split('@')[0].endsWith(':latest'))"
+      message: The latest tag isn't allowed; use a version tag or a digest.

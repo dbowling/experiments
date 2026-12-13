@@ -1,0 +1,17 @@
+{{- if .Values.networkPolicy.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gha-ci-hello.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gha-ci-hello.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gha-ci-hello.selectorLabels" . | nindent 6 }}
+  # No ingress or egress rules: all traffic is denied.
+  policyTypes:
+    - Ingress
+    - Egress
+{{- end }}

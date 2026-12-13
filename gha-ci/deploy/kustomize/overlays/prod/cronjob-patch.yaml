@@ -1,0 +1,20 @@
+# Prod: hourly, fewer retries, a longer history, and a little more memory.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gha-ci-hello
+spec:
+  schedule: "17 * * * *"
+  successfulJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          containers:
+            - name: hello
+              resources:
+                requests:
+                  memory: 48Mi
+                limits:
+                  memory: 96Mi

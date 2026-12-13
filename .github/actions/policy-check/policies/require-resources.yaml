@@ -1,0 +1,28 @@
+# Organization default: every container declares CPU and memory requests and a
+# memory limit, so the scheduler can place it and a leak can't take the node.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-resources
+  annotations:
+    policies.kyverno.io/title: Require requests and a memory limit
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, daemonsets, jobs, cronjobs]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          'cpu' in c.?resources.?requests.orValue({}) &&
+          'memory' in c.?resources.?requests.orValue({}))
+      message: Containers must set CPU and memory requests.
+    - expression: "object.spec.containers.all(c, 'memory' in c.?resources.?limits.orValue({}))"
+      message: Containers must set a memory limit.

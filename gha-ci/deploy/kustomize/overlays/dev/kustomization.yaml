@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gha-ci-hello-dev
+
+resources:
+  - ../../base
+
+labels:
+  - pairs:
+      app.kubernetes.io/instance: gha-ci-hello-dev
+      environment: dev
+    includeTemplates: true
+
+patches:
+  # Run more often in dev, with a dev greeting.
+  - target:
+      kind: CronJob
+      name: gha-ci-hello
+    patch: |-
+      - op: replace
+        path: /spec/schedule
+        value: "*/5 * * * *"
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/args
+        value: ["--name", "dev", "--verbose"]
+
+# CI runs `kustomize edit set image` here with the image it built, so these
+# defaults only matter when you run kustomize by hand.
+images:
+  - name: gha-ci-hello
+    newName: ttl.sh/gha-ci-hello-68cdf6dc
+    newTag: 0.1.0-dev

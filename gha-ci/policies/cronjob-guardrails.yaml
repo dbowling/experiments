@@ -1,0 +1,27 @@
+# A repo-specific policy, loaded on top of the organization defaults that ship
+# with the policy-check action. CronJobs here must not pile up runs, must give
+# up on a missed schedule, and must clean up finished Jobs.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: cronjob-guardrails
+  annotations:
+    policies.kyverno.io/title: CronJob guardrails
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [cronjobs]
+  validations:
+    - expression: "object.spec.?concurrencyPolicy.orValue('Allow') != 'Allow'"
+      message: Set concurrencyPolicy to Forbid or Replace so runs can't overlap.
+    - expression: "has(object.spec.startingDeadlineSeconds)"
+      message: Set startingDeadlineSeconds so a missed run is skipped, not run late.
+    - expression: "has(object.spec.jobTemplate.spec.ttlSecondsAfterFinished)"
+      message: Set jobTemplate.spec.ttlSecondsAfterFinished so finished Jobs are cleaned up.
+    - expression: "has(object.spec.jobTemplate.spec.activeDeadlineSeconds)"
+      message: Set jobTemplate.spec.activeDeadlineSeconds so a stuck run is stopped.
