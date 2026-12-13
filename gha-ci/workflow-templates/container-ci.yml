@@ -1,0 +1,88 @@
+# ============================================================================
+# COPY/PASTE: the per-repository part of the container pipeline.
+#
+# Copy this file to .github/workflows/container-ci.yml in your repository and
+# edit the settings block. Or put it, with container-ci.properties.json, in
+# your organization's .github repository under workflow-templates/, and it
+# shows up under Actions > New workflow.
+#
+# Everything that builds, scans, signs and publishes lives in the shared
+# workflow this file calls, and reaches you through its ref. Only the
+# triggers, permissions and settings below are yours, because a reusable
+# workflow can't set them for its caller.
+# ============================================================================
+name: Container CI
+
+on:
+  pull_request:
+  push:
+    # GitHub fills in $default-branch only when the file comes from the
+    # organization template picker. Copied by hand, write your branch name.
+    branches: [$default-branch]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the image and chart
+        type: boolean
+        default: false
+
+# ---- Settings ----------------------------------------------------------------
+# A reusable workflow's `with:` can't read `env`, so each value is named once
+# here (&name) and reused below (*name). Delete the lines you don't need, and
+# the matching lines under `with:`.
+env:
+  # Where to publish, without a tag. Must be lowercase.
+  IMAGE: &image ghcr.io/your-org/your-app
+  # Docker build context, holding the Dockerfile.
+  CONTEXT: &context .
+  PLATFORMS: &platforms linux/amd64,linux/arm64
+  # Runs once per platform against the built image, with IMAGE and PLATFORM set.
+  SMOKE_TEST: &smoke-test |
+    docker run --rm "$IMAGE" --version
+  # A chart that reads image.repository, image.tag and image.digest.
+  HELM_CHART: &helm-chart deploy/helm/your-app
+  # Overlays whose kustomization names the image KUSTOMIZE_IMAGE_NAME.
+  KUSTOMIZE_OVERLAYS: &kustomize-overlays |
+    deploy/kustomize/overlays/dev
+    deploy/kustomize/overlays/prod
+  KUSTOMIZE_IMAGE_NAME: &kustomize-image-name your-app
+  # Your Kyverno ValidatingPolicies, checked on top of the organization defaults.
+  POLICIES: &policies policies
+  # Severities that fail the Trivy gates. Unfixed vulnerabilities never do.
+  FAIL_ON: &fail-on HIGH,CRITICAL
+# ------------------------------------------------------------------------------
+
+permissions: {}
+
+concurrency:
+  group: container-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Add your own test job and list it under `needs:` below.
+
+  container:
+    name: Container
+    # Recommended: pin to the commit SHA that v1 points at, keeping "# v1" as
+    # a comment, and let Renovate keep it current. Leaving @v1 takes every v1
+    # change automatically, on your next run.
+    uses: dbowling/experiments/.github/workflows/container-ci.yml@v1
+    # The shared workflow can only use what's granted here.
+    permissions:
+      contents: read
+      security-events: write  # upload Trivy results to code scanning
+      id-token: write         # cosign keyless signing
+      packages: write         # push to ghcr.io
+    with:
+      image: *image
+      context: *context
+      platforms: *platforms
+      smoke-test: *smoke-test
+      helm-chart: *helm-chart
+      kustomize-overlays: *kustomize-overlays
+      kustomize-image-name: *kustomize-image-name
+      policies: *policies
+      fail-on: *fail-on
+      # Pushes to the default branch publish; pull requests never do; a
+      # manual run publishes only when asked.
+      publish: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}

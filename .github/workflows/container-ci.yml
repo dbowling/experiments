@@ -1,0 +1,606 @@
+# Shared by ref: dbowling/experiments/.github/workflows/container-ci.yml@v1
+#
+# Builds a multi-arch container image, scans it, renders and checks its
+# Kubernetes manifests, and (when asked) publishes, signs and attests the
+# image and its Helm chart.
+#
+# Each repository calls this from a small workflow of its own (see
+# gha-ci/workflow-templates/). The caller owns the triggers, permissions and
+# settings; everything below reaches every caller through its ref.
+#
+#   meta ──┬── build ──── scan-image (one job per platform) ──┐
+#          ├── manifests: render, trivy config, kyverno ──────┼── publish
+#          └── scan-source: trivy fs ─────────────────────────┘   (push, sign,
+#                                                                  attest, chart)
+#
+# The jobs use the composite actions in .github/actions/ through GitHub's
+# self-repository syntax, `uses: $/...`, which resolves to this workflow's own
+# repository at the commit that's running. The older `./...` form would look in
+# the caller's checked-out workspace instead.
+name: container-ci
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Repository to publish to, without a tag, e.g. ghcr.io/OWNER/APP or ttl.sh/APP-1234abcd. Lowercase.
+        type: string
+        required: true
+      context:
+        description: Docker build context.
+        type: string
+        default: "."
+      dockerfile:
+        description: Path to the Dockerfile. Empty means <context>/Dockerfile.
+        type: string
+        default: ""
+      platforms:
+        description: Comma-separated target platforms.
+        type: string
+        default: linux/amd64,linux/arm64
+      version:
+        description: >-
+          SemVer for the image tag and chart. Empty means the tag's version
+          when run for a vX.Y.Z tag, otherwise 0.0.0-g<short sha>.
+        type: string
+        default: ""
+      publish:
+        description: Push, sign and attest the image and chart, once every check passes.
+        type: boolean
+        default: false
+      smoke-test:
+        description: >-
+          Bash script run once per platform after the build, with IMAGE (a
+          local tag) and PLATFORM set. Non-zero fails the build. Empty skips it.
+        type: string
+        default: ""
+      helm-chart:
+        description: Path to a Helm chart that reads image.repository, image.tag and image.digest. Empty skips Helm.
+        type: string
+        default: ""
+      helm-values:
+        description: Extra values files for linting and rendering the chart, one per line.
+        type: string
+        default: ""
+      kustomize-overlays:
+        description: Kustomize overlay directories, one per line. Empty skips Kustomize.
+        type: string
+        default: ""
+      kustomize-image-name:
+        description: The placeholder image name the overlays use.
+        type: string
+        default: ""
+      source-dir:
+        description: Directory for the source scan (dependencies and secrets).
+        type: string
+        default: "."
+      fail-on:
+        description: Comma-separated severities that fail the Trivy gates.
+        type: string
+        default: HIGH,CRITICAL
+      ignore-unfixed:
+        description: Don't fail on vulnerabilities that have no fix yet. They're still reported.
+        type: boolean
+        default: true
+      trivyignores:
+        description: Comma-separated .trivyignore files in the calling repository.
+        type: string
+        default: ""
+      policies:
+        description: Kyverno policy files or directories in the calling repository, one per line, added to the organization defaults.
+        type: string
+        default: ""
+      policy-command:
+        description: Replace the built-in Kyverno check with this bash command (see .github/actions/policy-check).
+        type: string
+        default: ""
+    outputs:
+      version:
+        description: The version used for the image tag and chart.
+        value: ${{ jobs.meta.outputs.version }}
+      image:
+        description: The published image, as repo@sha256:digest.
+        value: ${{ jobs.publish.outputs.image }}
+      chart:
+        description: The published chart, as oci://repo/charts/name:version@sha256:digest.
+        value: ${{ jobs.publish.outputs.chart }}
+
+permissions: {}
+
+jobs:
+  meta:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag-ref: ${{ steps.meta.outputs.tag-ref }}
+      prefix: ${{ steps.meta.outputs.prefix }}
+      qemu: ${{ steps.meta.outputs.qemu }}
+      signer: ${{ steps.meta.outputs.signer }}
+    steps:
+      - name: Work out the version and names
+        id: meta
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          PLATFORMS: ${{ inputs.platforms }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The identity in the signing certificate: this workflow file at its ref.
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WORKFLOW_REF" ]; then
+            echo "::error::job.workflow_ref is empty; this workflow needs github.com, not GitHub Enterprise Server"
+            exit 1
+          fi
+          if [[ ! "$IMAGE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*(\.[a-z0-9-]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$ ]]; then
+            echo "::error::image must be a lowercase repository without a tag, e.g. ghcr.io/owner/app, not: $IMAGE"
+            exit 1
+          fi
+          if [ -z "$VERSION" ]; then
+            if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+              VERSION="${BASH_REMATCH[1]}"
+            else
+              VERSION="0.0.0-g${SHA:0:7}"
+            fi
+          fi
+          # Valid both as a Docker tag and as a Helm chart version.
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version must be SemVer without build metadata, e.g. 1.2.3 or 1.2.3-rc.1, not: $VERSION"
+            exit 1
+          fi
+          # QEMU is only needed for platforms the amd64 runner can't run natively.
+          qemu=false
+          for p in ${PLATFORMS//,/ }; do
+            case "$p" in linux/amd64|linux/386) ;; *) qemu=true ;; esac
+          done
+          # Artifact names must be unique per run, in case a caller builds several images.
+          prefix="$(basename "$IMAGE")"
+          {
+            echo "version=$VERSION"
+            echo "tag-ref=$IMAGE:$VERSION"
+            echo "prefix=$prefix"
+            echo "qemu=$qemu"
+            echo "signer=https://github.com/$WORKFLOW_REF"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION, platforms $PLATFORMS (QEMU: $qemu)"
+
+  build:
+    name: Build
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.layout.outputs.digest }}
+      platforms: ${{ steps.layout.outputs.platforms }}
+    steps:
+      - &checkout
+        name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One amd64 runner builds every platform, emulating the others with
+      # QEMU. See gha-ci/README.md for moving to native arm64 runners without
+      # changing any caller.
+      - name: Set up QEMU
+        if: needs.meta.outputs.qemu == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: ${{ inputs.platforms }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Work out labels
+        id: labels
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ inputs.image }}
+          tags: type=raw,value=${{ needs.meta.outputs.version }}
+
+      # The build writes an OCI layout, not a registry push: everything after
+      # this scans those exact bytes, and publish pushes them unchanged.
+      - name: Build every platform
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          labels: ${{ steps.labels.outputs.labels }}
+          annotations: ${{ steps.labels.outputs.annotations }}
+          # BuildKit's own SBOM and provenance would add unsigned entries to
+          # the index; the SBOM is attested with cosign after the scan instead.
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=${{ runner.temp }}/image,tar=false
+          cache-from: type=gha,scope=${{ needs.meta.outputs.prefix }}
+          cache-to: type=gha,mode=max,scope=${{ needs.meta.outputs.prefix }}
+
+      - name: Read the image layout
+        id: layout
+        env:
+          LAYOUT: ${{ runner.temp }}/image
+        run: |
+          set -euo pipefail
+          top="$(jq -c '.manifests[0]' "$LAYOUT/index.json")"
+          digest="$(jq -r '.digest' <<< "$top")"
+          if [ "$(jq -r '.mediaType' <<< "$top")" = "application/vnd.oci.image.index.v1+json" ]; then
+            entries="$LAYOUT/blobs/sha256/${digest#sha256:}"
+          else
+            entries="$LAYOUT/index.json"
+          fi
+          platforms="$(jq -c '[.manifests[] | select(.platform.os != "unknown")
+            | ([.platform.os, .platform.architecture, .platform.variant // empty]) as $p
+            | {platform: ($p | join("/")), slug: ($p | join("-")), digest}]' "$entries")"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Image \`${digest}\`"
+            echo
+            echo "| Platform | Manifest | Compressed size |"
+            echo "| --- | --- | ---: |"
+            jq -r '.[] | "\(.platform) \(.digest)"' <<< "$platforms" | while read -r platform manifest; do
+              size="$(jq '[.config.size, .layers[].size] | add' "$LAYOUT/blobs/sha256/${manifest#sha256:}")"
+              mib="$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }')"
+              echo "| \`$platform\` | \`${manifest:0:19}…\` | $mib MiB |"
+            done
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs each platform's image; arm64 runs under QEMU. The images come from
+      # the same build cache as the layout above.
+      - name: Smoke test
+        if: inputs.smoke-test != ''
+        env:
+          SMOKE_TEST: ${{ inputs.smoke-test }}
+          PLATFORMS: ${{ inputs.platforms }}
+          CONTEXT: ${{ inputs.context }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          set -euo pipefail
+          for platform in ${PLATFORMS//,/ }; do
+            tag="smoke-test:${platform//\//-}"
+            docker buildx build --quiet --load --platform "$platform" \
+              ${DOCKERFILE:+--file "$DOCKERFILE"} --tag "$tag" "$CONTEXT"
+            echo "::group::Smoke test on $platform"
+            IMAGE="$tag" PLATFORM="$platform" DOCKER_DEFAULT_PLATFORM="$platform" \
+              bash -euo pipefail -c "$SMOKE_TEST"
+            echo "::endgroup::"
+          done
+
+      - name: Upload the image layout
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-image
+          path: ${{ runner.temp }}/image
+          if-no-files-found: error
+          retention-days: 7
+          # Layers are compressed already.
+          compression-level: 0
+
+  scan-image:
+    name: Scan image (${{ matrix.platform }})
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.platforms) }}
+    steps:
+      - *checkout
+      - &download-image
+        name: Download the image layout
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-image
+          path: ${{ runner.temp }}/image
+
+      # Trivy ignores --platform for a local OCI layout and scans the first
+      # image it finds, so give it a layout that holds only this platform.
+      - name: Select ${{ matrix.platform }}
+        env:
+          LAYOUT: ${{ runner.temp }}/image
+          SELECTED: ${{ runner.temp }}/selected
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$SELECTED"
+          ln -s "$LAYOUT/blobs" "$SELECTED/blobs"
+          cp "$LAYOUT/oci-layout" "$SELECTED/"
+          top="$(jq -r '.manifests[0].digest' "$LAYOUT/index.json")"
+          parent="$LAYOUT/index.json"
+          if [ "$(jq -r '.manifests[0].mediaType' "$LAYOUT/index.json")" = "application/vnd.oci.image.index.v1+json" ]; then
+            parent="$LAYOUT/blobs/sha256/${top#sha256:}"
+          fi
+          jq --arg d "$DIGEST" '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json",
+            manifests: [.manifests[] | select(.digest == $d)]}' "$parent" > "$SELECTED/index.json"
+          jq -e '.manifests | length == 1' "$SELECTED/index.json" > /dev/null
+
+      - name: Scan
+        uses: $/.github/actions/trivy-scan
+        with:
+          name: image-${{ matrix.slug }}
+          scan-type: image
+          input: ${{ runner.temp }}/selected
+          scanners: vuln,secret
+          fail-on: ${{ inputs.fail-on }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          trivyignores: ${{ inputs.trivyignores }}
+          sbom: "true"
+          output-dir: ${{ runner.temp }}/reports
+
+      - name: Upload the reports and SBOM
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-scan-image-${{ matrix.slug }}
+          path: ${{ runner.temp }}/reports
+          retention-days: 7
+
+  manifests:
+    name: Check manifests
+    needs: meta
+    if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - *checkout
+
+      - name: Render
+        id: render
+        uses: $/.github/actions/render-manifests
+        with:
+          image: ${{ needs.meta.outputs.tag-ref }}
+          version: ${{ needs.meta.outputs.version }}
+          helm-chart: ${{ inputs.helm-chart }}
+          helm-values: ${{ inputs.helm-values }}
+          kustomize-overlays: ${{ inputs.kustomize-overlays }}
+          kustomize-image-name: ${{ inputs.kustomize-image-name }}
+          output-dir: rendered
+
+      - name: Trivy config scan
+        uses: $/.github/actions/trivy-scan
+        with:
+          name: manifests
+          scan-type: config
+          target: rendered
+          fail-on: ${{ inputs.fail-on }}
+          trivyignores: ${{ inputs.trivyignores }}
+          output-dir: ${{ runner.temp }}/reports
+
+      - name: Kyverno policy check
+        if: ${{ !cancelled() && steps.render.outcome == 'success' }}
+        uses: $/.github/actions/policy-check
+        with:
+          manifests: rendered
+          policies: ${{ inputs.policies }}
+          command: ${{ inputs.policy-command }}
+
+      - name: Upload the manifests and reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-manifests
+          path: |
+            rendered
+            ${{ runner.temp }}/reports
+          retention-days: 7
+
+  scan-source:
+    name: Scan source
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - *checkout
+
+      - name: Trivy filesystem scan
+        uses: $/.github/actions/trivy-scan
+        with:
+          name: source
+          scan-type: fs
+          target: ${{ inputs.source-dir }}
+          scanners: vuln,secret
+          fail-on: ${{ inputs.fail-on }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          trivyignores: ${{ inputs.trivyignores }}
+          output-dir: ${{ runner.temp }}/reports
+
+      - name: Upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-scan-source
+          path: ${{ runner.temp }}/reports
+          retention-days: 7
+
+  publish:
+    name: Publish, sign and attest
+    needs: [meta, build, scan-image, manifests, scan-source]
+    # `manifests` is skipped when there's nothing to render; everything else must pass.
+    if: >-
+      inputs.publish && !cancelled() &&
+      needs.build.result == 'success' && needs.scan-image.result == 'success' &&
+      needs.scan-source.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.manifests.result)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Keyless signing: cosign exchanges the job's OIDC token for a certificate.
+      id-token: write
+      # Only used when publishing to ghcr.io.
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.ref }}
+      chart: ${{ steps.chart.outputs.ref }}
+    env:
+      IMAGE: ${{ inputs.image }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      SIGNER: ${{ needs.meta.outputs.signer }}
+    steps:
+      - *checkout
+      - *download-image
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.meta.outputs.prefix }}-scan-image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports
+
+      # Bump the version and both checksums together, from the release's checksums.txt.
+      - name: Install crane
+        env:
+          CRANE_VERSION: v0.22.1
+          SHA256_X64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+          SHA256_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) arch=x86_64 sha="$SHA256_X64" ;;
+            ARM64) arch=arm64 sha="$SHA256_ARM64" ;;
+            *) echo "::error::No crane checksum for runner arch $RUNNER_ARCH"; exit 1 ;;
+          esac
+          tgz="$RUNNER_TEMP/crane.tgz"
+          curl -fsSL --retry 3 -o "$tgz" \
+            "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_${arch}.tar.gz"
+          echo "${sha}  ${tgz}" | sha256sum -c --quiet -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" crane
+
+      # ttl.sh needs no login. For a registry other than ghcr.io, add a login
+      # step here (and a secret for it) in the shared workflow.
+      - name: Log in to GHCR
+        if: startsWith(inputs.image, 'ghcr.io/')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Push the layout that was scanned, byte for byte, so the digest that
+      # gets signed is the digest that passed the gates.
+      - name: Push the image
+        id: push
+        env:
+          LAYOUT: ${{ runner.temp }}/image
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          pushed="$("$RUNNER_TEMP/bin/crane" push "$LAYOUT" "$IMAGE:$VERSION")"
+          digest="${pushed##*@}"
+          if [ "$digest" != "$EXPECTED" ]; then
+            echo "::error::Pushed $digest, but the scanned image is $EXPECTED"
+            exit 1
+          fi
+          echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed $IMAGE:$VERSION as $IMAGE@$digest"
+
+      - name: List the SBOMs
+        id: sboms
+        env:
+          PLATFORMS: ${{ needs.build.outputs.platforms }}
+          REPORTS: ${{ runner.temp }}/reports
+        run: |
+          set -euo pipefail
+          {
+            echo "list<<EOF"
+            jq -r --arg dir "$REPORTS" '.[] | "\(.digest) \($dir)/image-\(.slug).cdx.json"' <<< "$PLATFORMS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign the image and attest its SBOMs
+        uses: $/.github/actions/sign-attest
+        with:
+          subject: ${{ steps.push.outputs.ref }}
+          recursive: "true"
+          sboms: ${{ steps.sboms.outputs.list }}
+          certificate-identity: ${{ env.SIGNER }}
+
+      - name: Render by digest and package the chart
+        id: release
+        if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+        uses: $/.github/actions/render-manifests
+        with:
+          image: ${{ steps.push.outputs.ref }}
+          version: ${{ needs.meta.outputs.version }}
+          helm-chart: ${{ inputs.helm-chart }}
+          helm-values: ${{ inputs.helm-values }}
+          kustomize-overlays: ${{ inputs.kustomize-overlays }}
+          kustomize-image-name: ${{ inputs.kustomize-image-name }}
+          output-dir: ${{ runner.temp }}/release/manifests
+          package: "true"
+          package-dir: ${{ runner.temp }}/release/charts
+
+      - name: Push the chart
+        id: chart
+        if: inputs.helm-chart != ''
+        env:
+          PACKAGE: ${{ steps.release.outputs.chart-package }}
+          GH_TOKEN: ${{ github.token }}
+          HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
+          HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
+          HELM_DATA_HOME: ${{ runner.temp }}/helm/data
+        run: |
+          set -euo pipefail
+          if [[ "$IMAGE" == ghcr.io/* ]]; then
+            "$RUNNER_TEMP/bin/helm" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          fi
+          # render-manifests installed helm into $RUNNER_TEMP/bin.
+          out="$("$RUNNER_TEMP/bin/helm" push "$PACKAGE" "oci://$IMAGE/charts" 2>&1)"
+          echo "$out"
+          ref="$(sed -n 's/^Pushed: //p' <<< "$out")"
+          digest="$(sed -n 's/^Digest: //p' <<< "$out")"
+          if [[ -z "$ref" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Couldn't read the chart's reference and digest from helm push"
+            exit 1
+          fi
+          echo "subject=${ref%:*}@$digest" >> "$GITHUB_OUTPUT"
+          echo "ref=oci://$ref@$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the chart
+        if: inputs.helm-chart != ''
+        uses: $/.github/actions/sign-attest
+        with:
+          subject: ${{ steps.chart.outputs.subject }}
+          certificate-identity: ${{ env.SIGNER }}
+
+      - name: Summarize
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.ref }}
+          CHART_REF: ${{ steps.chart.outputs.ref }}
+        run: |
+          {
+            echo "### Published"
+            echo
+            echo "- Image: \`$IMAGE_REF\` (tag \`$VERSION\`)"
+            if [ -n "$CHART_REF" ]; then echo "- Chart: \`$CHART_REF\`"; fi
+            echo "- Signed by: \`$SIGNER\`"
+            if [[ "$IMAGE" == ttl.sh/* ]]; then echo "- ttl.sh deletes the image, chart and signatures after 24 hours."; fi
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release manifests and chart
+        if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.meta.outputs.prefix }}-release
+          path: ${{ runner.temp }}/release
+          retention-days: 30

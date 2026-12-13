@@ -1,0 +1,38 @@
+# Keeps every pin in this repository current: actions (by commit SHA, in the
+# workflows and the composite actions), the Dockerfile's base images (by
+# digest) and the uv lockfile. The cooldown waits a week before proposing a
+# new release, so a compromised release has time to be found and pulled.
+#
+# Not covered: the tool versions and checksums inside .github/actions/*
+# (Kyverno, Helm, Kustomize, crane). Bump those by hand, or with Renovate's
+# regex manager (see gha-ci/README.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /gha-ci/app
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: uv
+    directory: /gha-ci/app
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]

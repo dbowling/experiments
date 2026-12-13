@@ -1,0 +1,200 @@
+# Shared by ref: dbowling/experiments/.github/actions/render-manifests@v1
+#
+# Lints and renders a Helm chart and any number of Kustomize overlays for one
+# image, writing one YAML file per render, and can package the chart with its
+# default image set to that image.
+#
+# Contract with the chart: it reads image.repository, image.tag and
+# image.digest from its values, and the digest wins when set.
+# Contract with Kustomize: the overlays name the image `kustomize-image-name`,
+# and this action points that name at the image with `kustomize edit set image`.
+name: Render manifests
+description: Lint and render a Helm chart and Kustomize overlays for one image, and optionally package the chart.
+
+inputs:
+  image:
+    description: Image to render, as repo:tag or repo@sha256:digest.
+    required: true
+  version:
+    description: SemVer for the packaged chart's version and appVersion.
+    required: true
+  helm-chart:
+    description: Path to the Helm chart. Empty skips Helm.
+    required: false
+    default: ""
+  helm-release:
+    description: Release name for `helm template`. Defaults to the chart's name.
+    required: false
+    default: ""
+  helm-namespace:
+    description: Namespace for `helm template`. Defaults to the release name.
+    required: false
+    default: ""
+  helm-values:
+    description: Extra values files for lint and template, one per line.
+    required: false
+    default: ""
+  kustomize-overlays:
+    description: Kustomize overlay directories, one per line. Empty skips Kustomize.
+    required: false
+    default: ""
+  kustomize-image-name:
+    description: The image name the overlays use as a placeholder.
+    required: false
+    default: ""
+  output-dir:
+    description: Where to write helm.yaml and kustomize-<overlay>.yaml.
+    required: false
+    default: rendered
+  package:
+    description: Also `helm package` the chart, defaulting to this image.
+    required: false
+    default: "false"
+  package-dir:
+    description: Where to write the packaged chart.
+    required: false
+    default: charts
+
+outputs:
+  manifests:
+    description: Directory holding the rendered YAML.
+    value: ${{ inputs.output-dir }}
+  chart-package:
+    description: Path of the packaged chart, when `package` is true.
+    value: ${{ steps.package.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    # Bump a version and both its checksums together. Dependabot can't update
+    # these; Renovate can with a regex manager (see gha-ci/README.md).
+    - name: Install Helm and Kustomize
+      shell: bash
+      env:
+        HELM_VERSION: v4.3.3
+        HELM_SHA256_X64: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+        HELM_SHA256_ARM64: 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+        KUSTOMIZE_VERSION: v5.8.3
+        KUSTOMIZE_SHA256_X64: cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+        KUSTOMIZE_SHA256_ARM64: 9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f
+      run: |
+        set -euo pipefail
+        case "$RUNNER_ARCH" in
+          X64) arch=amd64 helm_sha="$HELM_SHA256_X64" kustomize_sha="$KUSTOMIZE_SHA256_X64" ;;
+          ARM64) arch=arm64 helm_sha="$HELM_SHA256_ARM64" kustomize_sha="$KUSTOMIZE_SHA256_ARM64" ;;
+          *) echo "::error::No checksums for runner arch $RUNNER_ARCH"; exit 1 ;;
+        esac
+        bin="$RUNNER_TEMP/bin"
+        mkdir -p "$bin"
+
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz"
+        echo "${helm_sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c --quiet -
+        tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$bin" --strip-components=1 "linux-${arch}/helm"
+
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/kustomize.tgz" \
+          "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${arch}.tar.gz"
+        echo "${kustomize_sha}  $RUNNER_TEMP/kustomize.tgz" | sha256sum -c --quiet -
+        tar -xzf "$RUNNER_TEMP/kustomize.tgz" -C "$bin" kustomize
+
+        "$bin/helm" version --short
+        echo "kustomize $("$bin/kustomize" version)"
+
+    - name: Render
+      id: render
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+        HELM_CHART: ${{ inputs.helm-chart }}
+        HELM_RELEASE: ${{ inputs.helm-release }}
+        HELM_NAMESPACE: ${{ inputs.helm-namespace }}
+        HELM_VALUES: ${{ inputs.helm-values }}
+        KUSTOMIZE_OVERLAYS: ${{ inputs.kustomize-overlays }}
+        KUSTOMIZE_IMAGE_NAME: ${{ inputs.kustomize-image-name }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        # Helm keeps its state out of the workspace.
+        HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
+        HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
+        HELM_DATA_HOME: ${{ runner.temp }}/helm/data
+      run: |
+        set -euo pipefail
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        if [[ "$IMAGE" =~ ^([^@]+)@(sha256:[a-f0-9]{64})$ ]]; then
+          repository="${BASH_REMATCH[1]}" tag="$VERSION" digest="${BASH_REMATCH[2]}"
+        elif [[ "$IMAGE" =~ ^([^@]+):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$ ]]; then
+          repository="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" digest=""
+        else
+          echo "::error::image must be repo:tag or repo@sha256:<digest>, not: $IMAGE"
+          exit 1
+        fi
+        mkdir -p "$OUTPUT_DIR"
+        {
+          echo "repository=$repository"
+          echo "tag=$tag"
+          echo "digest=$digest"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ -n "$HELM_CHART" ]; then
+          release="${HELM_RELEASE:-$(awk '/^name:/ {print $2; exit}' "$HELM_CHART/Chart.yaml")}"
+          namespace="${HELM_NAMESPACE:-$release}"
+          args=(--set-string "image.repository=$repository" --set-string "image.tag=$tag" --set-string "image.digest=$digest")
+          while IFS= read -r f; do
+            [ -n "$f" ] && args+=(--values "$f")
+          done <<< "$HELM_VALUES"
+          if [ -f "$HELM_CHART/Chart.lock" ]; then
+            helm dependency build "$HELM_CHART"
+          fi
+          helm lint --strict "$HELM_CHART" "${args[@]}"
+          helm template "$release" "$HELM_CHART" --namespace "$namespace" "${args[@]}" > "$OUTPUT_DIR/helm.yaml"
+          echo "Rendered $HELM_CHART -> $OUTPUT_DIR/helm.yaml"
+        fi
+
+        while IFS= read -r overlay; do
+          [ -n "$overlay" ] || continue
+          if [ -z "$KUSTOMIZE_IMAGE_NAME" ]; then
+            echo "::error::Set kustomize-image-name to the image name the overlays use"
+            exit 1
+          fi
+          kfile=""
+          for f in kustomization.yaml kustomization.yml Kustomization; do
+            if [ -f "$overlay/$f" ]; then kfile="$overlay/$f"; break; fi
+          done
+          [ -n "$kfile" ] || { echo "::error::No kustomization file in $overlay"; exit 1; }
+          name="$(basename "$overlay")"
+          # Edit, build, then put the kustomization back, so the checkout stays clean.
+          cp "$kfile" "$RUNNER_TEMP/kustomization.orig"
+          (cd "$overlay" && kustomize edit set image "$KUSTOMIZE_IMAGE_NAME=$IMAGE")
+          kustomize build "$overlay" > "$OUTPUT_DIR/kustomize-$name.yaml"
+          cp "$RUNNER_TEMP/kustomization.orig" "$kfile"
+          echo "Rendered $overlay -> $OUTPUT_DIR/kustomize-$name.yaml"
+        done <<< "$KUSTOMIZE_OVERLAYS"
+
+    - name: Package the chart
+      id: package
+      if: inputs.package == 'true' && inputs.helm-chart != ''
+      shell: bash
+      env:
+        HELM_CHART: ${{ inputs.helm-chart }}
+        VERSION: ${{ inputs.version }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        repository: ${{ steps.render.outputs.repository }}
+        tag: ${{ steps.render.outputs.tag }}
+        digest: ${{ steps.render.outputs.digest }}
+        HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
+        HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
+        HELM_DATA_HOME: ${{ runner.temp }}/helm/data
+      run: |
+        set -euo pipefail
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        if ! yq --version 2>&1 | grep -q mikefarah; then
+          echo "::error::Packaging needs mikefarah/yq v4 (GitHub's Ubuntu runners include it)"
+          exit 1
+        fi
+        # Package a copy whose default values point at this image.
+        work="$RUNNER_TEMP/chart-package"
+        rm -rf "$work" && mkdir -p "$work" "$PACKAGE_DIR"
+        cp -R "$HELM_CHART" "$work/chart"
+        yq -i '.image.repository = strenv(repository) | .image.tag = strenv(tag) | .image.digest = strenv(digest)' "$work/chart/values.yaml"
+        helm package "$work/chart" --version "$VERSION" --app-version "$VERSION" --destination "$PACKAGE_DIR"
+        name="$(awk '/^name:/ {print $2; exit}' "$work/chart/Chart.yaml")"
+        echo "path=$PACKAGE_DIR/$name-$VERSION.tgz" >> "$GITHUB_OUTPUT"

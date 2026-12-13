@@ -1,0 +1,24 @@
+# Organization default: workloads carry the standard app.kubernetes.io/name
+# label, so dashboards and cost reports can group them.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-standard-labels
+  annotations:
+    policies.kyverno.io/title: Require app.kubernetes.io/name
+    policies.kyverno.io/severity: low
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  validations:
+    - expression: "'app.kubernetes.io/name' in object.metadata.?labels.orValue({})"
+      message: Workloads must have the app.kubernetes.io/name label.

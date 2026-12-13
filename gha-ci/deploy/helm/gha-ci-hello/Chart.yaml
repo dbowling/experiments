@@ -1,0 +1,11 @@
+apiVersion: v2
+name: gha-ci-hello
+description: Runs the gha-ci hello CLI on a schedule. The payload for the gha-ci experiment.
+type: application
+# CI overrides both versions at `helm package` time with the build version.
+version: 0.1.0
+appVersion: "0.1.0-dev"
+kubeVersion: ">=1.29.0-0"
+keywords:
+  - github-actions
+  - example

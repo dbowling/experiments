@@ -1,0 +1,147 @@
+# Shared by ref: dbowling/experiments/.github/actions/policy-check@v1
+#
+# Checks rendered Kubernetes manifests against Kyverno policies: the
+# organization defaults in ./policies, plus any the calling repository adds.
+#
+# This is a working placeholder for a team-owned policy CLI. To swap in your
+# own (for example a uv tool that wraps Kyverno and loads your defaults), set
+# `command`; Kyverno and uv are both on PATH when it runs.
+name: Policy check (Kyverno)
+description: Check rendered Kubernetes manifests against Kyverno ValidatingPolicies.
+
+inputs:
+  manifests:
+    description: >-
+      Directory of rendered manifests (*.yaml). Each file is checked on its
+      own, as one cluster's worth of resources.
+    required: true
+  policies:
+    description: Extra policy files or directories from the calling repository, one per line.
+    required: false
+    default: ""
+  default-policies:
+    description: Also apply the organization defaults in this action's policies/ directory.
+    required: false
+    default: "true"
+  command:
+    description: >-
+      Run this bash command instead of the built-in `kyverno apply`. It gets
+      MANIFESTS_DIR, POLICY_PATHS (one per line, defaults first) and
+      DEFAULT_POLICIES_DIR in its environment, and fails the check by exiting
+      non-zero. uv is installed when this is set.
+    required: false
+    default: ""
+  uv-version:
+    description: uv version to install when `command` is set.
+    required: false
+    default: "0.13.15"
+
+runs:
+  using: composite
+  steps:
+    # Bump the version and both checksums together, from the release's
+    # checksums.txt. Dependabot can't update these; Renovate can with a
+    # regex manager (see gha-ci/README.md).
+    - name: Install the Kyverno CLI
+      shell: bash
+      env:
+        KYVERNO_VERSION: v1.20.0
+        SHA256_X64: 06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2
+        SHA256_ARM64: 7d002205369f8ebb8a5570efb6a1bfc4fa02e67ca74d6d8cf2f27783e0e54759
+      run: |
+        case "$RUNNER_ARCH" in
+          X64) arch=x86_64 sha="$SHA256_X64" ;;
+          ARM64) arch=arm64 sha="$SHA256_ARM64" ;;
+          *) echo "::error::No Kyverno checksum for runner arch $RUNNER_ARCH"; exit 1 ;;
+        esac
+        tgz="$RUNNER_TEMP/kyverno.tar.gz"
+        curl -fsSL --retry 3 -o "$tgz" \
+          "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_${arch}.tar.gz"
+        echo "${sha}  ${tgz}" | sha256sum -c --quiet -
+        mkdir -p "$RUNNER_TEMP/bin"
+        tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" kyverno
+        "$RUNNER_TEMP/bin/kyverno" version | head -1
+
+    - name: Install uv for the custom command
+      if: inputs.command != ''
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: false
+
+    - name: Check policies
+      shell: bash
+      env:
+        MANIFESTS_DIR: ${{ inputs.manifests }}
+        EXTRA_POLICIES: ${{ inputs.policies }}
+        USE_DEFAULTS: ${{ inputs.default-policies }}
+        COMMAND: ${{ inputs.command }}
+      run: |
+        set -euo pipefail
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        DEFAULT_POLICIES_DIR=""
+        if [ "$USE_DEFAULTS" = "true" ]; then
+          DEFAULT_POLICIES_DIR="$GITHUB_ACTION_PATH/policies"
+        fi
+        policies=()
+        [ -n "$DEFAULT_POLICIES_DIR" ] && policies+=("$DEFAULT_POLICIES_DIR")
+        while IFS= read -r p; do
+          [ -n "$p" ] && policies+=("$p")
+        done <<< "$EXTRA_POLICIES"
+        if [ "${#policies[@]}" -eq 0 ]; then
+          echo "::error::No policies: set default-policies to true or list some in policies"
+          exit 1
+        fi
+
+        if [ -n "$COMMAND" ]; then
+          # Your CLI takes over from here.
+          export MANIFESTS_DIR DEFAULT_POLICIES_DIR
+          POLICY_PATHS="$(printf '%s\n' "${policies[@]}")"
+          export POLICY_PATHS
+          echo "Running the custom policy command"
+          bash -euo pipefail -c "$COMMAND"
+          exit 0
+        fi
+
+        shopt -s nullglob
+        files=("$MANIFESTS_DIR"/*.yaml)
+        if [ "${#files[@]}" -eq 0 ]; then
+          echo "::error::No *.yaml files in $MANIFESTS_DIR"
+          exit 1
+        fi
+
+        # One file at a time: the CLI loads a file's resources as if into a
+        # cluster, and two renders of the same app would collide.
+        failed=0
+        summary="$RUNNER_TEMP/policy-summary.md"
+        {
+          echo "### Kyverno policy check"
+          echo
+          # shellcheck disable=SC2016 # literal backticks: Markdown code spans
+          echo "Policies: $(printf '`%s` ' "${policies[@]#"$GITHUB_WORKSPACE/"}")"
+          echo
+        } > "$summary"
+        for f in "${files[@]}"; do
+          name="$(basename "$f")"
+          echo "::group::kyverno apply ($name)"
+          if kyverno apply "${policies[@]}" --resource "$f" --remove-color > "$RUNNER_TEMP/kyverno.out" 2>&1; then
+            result="pass"
+          else
+            result="FAIL"
+            failed=1
+            echo "::error title=Kyverno policy check::$name failed one or more policies"
+          fi
+          cat "$RUNNER_TEMP/kyverno.out"
+          echo "::endgroup::"
+          {
+            echo "<details><summary><code>${name}</code>: ${result}</summary>"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/kyverno.out"
+            echo '```'
+            echo "</details>"
+            echo
+          } >> "$summary"
+        done
+        cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+        exit "$failed"
