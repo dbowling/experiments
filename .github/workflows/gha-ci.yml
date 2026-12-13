@@ -24,7 +24,7 @@ on:
       - .github/workflows/container-ci.yml
       - .github/actions/**
   push:
-    branches: [main]
+    branches: [main, claude/funny-planck-gt8ez9]  # TEMPORARY: exercise publish before merge; reverted in this PR
     paths: *paths
   workflow_dispatch:
     inputs:
