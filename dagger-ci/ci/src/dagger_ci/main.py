@@ -4,6 +4,7 @@ import datetime
 import json
 import re
 import shlex
+from collections.abc import Awaitable
 from typing import Annotated
 
 import dagger
@@ -70,6 +71,10 @@ SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 # The only workflow whose keyless signatures verification accepts.
 SIGNING_WORKFLOW = ".github/workflows/dagger-ci.yml"
+# How long one push to a registry (the image, the chart, or the signatures)
+# may take. A stalled registry then fails the run with an error that names
+# it, instead of hanging until the CI job's own timeout.
+PUSH_TIMEOUT_MINUTES = 10
 
 # The image references this pipeline accepts. Every reference is checked here
 # before it reaches sed, kustomize or a registry, so a malformed or hostile
@@ -438,18 +443,24 @@ class DaggerCi:
 
         Returns (image `repo@sha256:...`, chart `repo/name@sha256:...`).
         """
-        published = await dag.container().publish(
-            self._tag_ref(), platform_variants=[self.container(p) for p in PLATFORMS]
+        published = await _push_within_timeout(
+            "the image",
+            self.image_repo,
+            dag.container().publish(
+                self._tag_ref(), platform_variants=[self.container(p) for p in PLATFORMS]
+            ),
         )
         repository, _, digest = _split_ref(published)
         image_ref = f"{repository}@{digest}"
 
         target = f"{self.image_repo}/charts"
-        out = await (
+        out = await _push_within_timeout(
+            "the Helm chart",
+            target,
             self._helm(image_ref)
             .with_file("/tmp/chart.tgz", self.helm_package(image_ref))
             .with_exec(["sh", "-c", f"helm push /tmp/chart.tgz oci://{target} 2>&1"])
-            .stdout()
+            .stdout(),
         )
         found = re.search(r"Digest:\s*(sha256:[a-f0-9]{64})", out)
         if not found:
@@ -559,7 +570,7 @@ class DaggerCi:
             ctr = ctr.with_file("cosign.pub", signer.public_key)
         for _, cmd in verify:
             ctr = ctr.with_exec(cmd)
-        await ctr.sync()
+        await _push_within_timeout("the signatures and attestations", repository, ctr.sync())
         return [(what, shlex.join(cmd)) for what, cmd in verify]
 
     # --- Everything ----------------------------------------------------------
@@ -641,6 +652,18 @@ class DaggerCi:
 
 
 # --- Helpers -------------------------------------------------------------------
+
+
+async def _push_within_timeout[T](what: str, where: str, pending: Awaitable[T]) -> T:
+    """Await a push, but give up after PUSH_TIMEOUT_MINUTES."""
+    try:
+        return await asyncio.wait_for(pending, PUSH_TIMEOUT_MINUTES * 60)
+    except TimeoutError:
+        registry = where.split("/")[0]
+        raise RuntimeError(
+            f"pushing {what} to {where} did not finish within {PUSH_TIMEOUT_MINUTES} minutes; "
+            f"the registry {registry} may be down or stalling uploads"
+        ) from None
 
 
 def _check_ref(ref: str) -> None:

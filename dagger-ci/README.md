@@ -125,6 +125,8 @@ The identity accepts the workflow on any branch, so a manual run on a pull reque
 
 The version is `0.1.0-g<short sha>`. That string is the image tag, the chart version, and the chart's `appVersion`. After a publish, the bundled manifests and the packaged chart reference the image **by digest**, not by tag. The `dist/` directory is uploaded as a workflow artifact either way.
 
+Each push (the image, the chart, then the signatures) gives up after 10 minutes, so a registry that stalls fails the run with an error naming it, rather than hanging until the job's 30-minute timeout. A manual run can also tick `debug` for verbose Dagger logs that show where a step is stuck.
+
 The workflow's token can only read the repository (`contents: read`). It can also request an OIDC token (`id-token: write`) for keyless signing, a permission GitHub withholds from pull requests from forks. Every action is pinned to a commit SHA, with its version in a comment for Renovate and for readers.
 
 ## Running it locally

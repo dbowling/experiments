@@ -19,6 +19,10 @@ on:
         description: "Publish and sign the image and Helm chart on ttl.sh (they expire after about an hour)"
         type: boolean
         default: false
+      debug:
+        description: "Verbose Dagger logs, to find out where a step is stuck"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,6 +68,7 @@ jobs:
         with:
           # Must match engineVersion in dagger-ci/dagger.json; Renovate bumps both together.
           version: "v0.21.12"
+          dagger-flags: ${{ inputs.debug && '--progress plain --debug' || '--progress plain' }}
           workdir: dagger-ci
           verb: call
           args: >-
