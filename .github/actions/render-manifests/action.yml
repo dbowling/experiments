@@ -75,9 +75,10 @@ inputs:
     default: rendered
   package:
     description: >-
-      "true" to also run `helm package` on the chart. The packaged chart's
-      values.yaml points at `image`, so installing it without overrides
-      deploys exactly that image.
+      "true" packages the chart with `helm package` after rendering, into
+      package-dir. The packaged chart's values.yaml points at `image`, so
+      installing it without overrides deploys exactly that image. Only the
+      publish job sets it.
     required: false
     default: "false"
   package-dir:
