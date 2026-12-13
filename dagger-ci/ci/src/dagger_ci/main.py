@@ -9,8 +9,9 @@ import dagger
 from dagger import DefaultPath, Doc, Ignore, dag, function, object_type
 
 # --- Pinned toolchain ------------------------------------------------------
-# Chainguard's free tier only publishes `latest`, so those images are pinned
-# by digest. To bump one: docker buildx imagetools inspect <image>:<tag>
+# Every image is pinned by digest as standard practice: builds are
+# reproducible, and a tag moved upstream can't change what runs.
+# To bump one: docker buildx imagetools inspect <image>:<tag>
 GO_IMAGE = (
     "cgr.dev/chainguard/go:latest"
     "@sha256:e59714dea557f493fcf96a6729226a71b14d86c26d4e85de6a3bd18281919fe4"
@@ -31,8 +32,6 @@ KUSTOMIZE_IMAGE = (
     "registry.k8s.io/kustomize/kustomize:v5.8.3"
     "@sha256:429eda4a1c76a7de458d0c4ca3ded9b5d764899ff6bdaeccc1d98b1b6ee873e4"
 )
-# Trivy 0.69.4-0.69.6 were compromised in March 2026; this is a later release,
-# pinned by digest.
 TRIVY_IMAGE = (
     "aquasec/trivy:0.77.0"
     "@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"

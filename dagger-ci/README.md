@@ -19,7 +19,7 @@ The app itself doesn't matter. It's an ~80-line Go HTTP server that returns its 
 | Scanner | **Trivy** 0.77.0, pinned by digest | One tool covers image CVEs, secrets, and Kubernetes misconfigurations in the rendered Kustomize and Helm output. It also produces the SBOMs. |
 | Publish | **ttl.sh** | Anonymous and needs no secrets. Images expire after 24h, which suits a demo. |
 
-Every tool image in `ci/src/dagger_ci/main.py` is pinned by digest. Trivy 0.69.4 through 0.69.6 were [compromised in March 2026](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23). That's a reminder not to trust floating tags for security tooling.
+Every image in `ci/src/dagger_ci/main.py` is pinned by digest as standard practice. Builds are reproducible, and a tag moved upstream can't change what runs.
 
 ## Layout
 
@@ -112,7 +112,7 @@ kubectl apply -f dist/manifests/kustomize-prod.yaml
 
 ## Maintenance
 
-- **Bump a pinned image:** `docker buildx imagetools inspect <image>:<tag>`, then paste the index digest into the constants at the top of `ci/src/dagger_ci/main.py`. Chainguard's free tier only publishes `latest`, so those images are pinned by digest alone.
+- **Bump a pinned image:** `docker buildx imagetools inspect <image>:<tag>`, then paste the index digest into the constants at the top of `ci/src/dagger_ci/main.py`. When bumping Trivy, skip 0.69.4–0.69.6, which were [compromised in March 2026](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23).
 - The Trivy vulnerability database refreshes at least once a day, even when Dagger's cache is warm.
 
 ## Next steps (not done here)
