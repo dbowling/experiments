@@ -9,7 +9,7 @@
 #
 # The builder and runtime stages MUST use the same Python image: the
 # virtual environment records the interpreter's path and version. Both lines
-# carry the same tag and digest, so Dependabot updates them together.
+# carry the same tag and digest, so Renovate updates them together.
 
 FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 

@@ -36,6 +36,7 @@ inputs:
   cosign-version:
     description: cosign release to install.
     required: false
+    # renovate: datasource=github-releases depName=sigstore/cosign
     default: v3.1.6
 
 runs:

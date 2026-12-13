@@ -1,7 +1,25 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Keeps every pin in this repository current: actions by commit SHA (with the release in a comment) in the workflows and the composite actions; the Dockerfiles' base images by tag and digest; Python dependencies and their lock files; and the tool versions marked with a `# renovate:` comment.",
+    "Helm, Kustomize, Kyverno and crane are downloaded and checked against pinned SHA-256 checksums, which Renovate can't compute. It bumps their versions only, so those pull requests (labelled `checksums`) fail their checks until someone copies the new checksums from the release into them. Trivy, cosign and uv are installed by their own actions, which check the download themselves.",
+    "Needs the Renovate GitHub App installed on the repository: https://github.com/apps/renovate"
+  ],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "minimumReleaseAge": "7 days",
+  "schedule": ["before 6am on monday"],
   "customManagers": [
+    {
+      "description": "gha-ci: a `# renovate: datasource=... depName=... [extractVersion=...]` comment, followed on the next line by `NAME: version` or `default: version`",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/actions/[^/]+/action\\.ya?ml$/",
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( extractVersion=(?<extractVersion>\\S+))?\\s*\\n\\s*[\\w-]+: \"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    },
     {
       "description": "Container images pinned by digest in the dagger-ci Dagger module, written as \"<image>:<tag>\" \"@sha256:<digest>\"",
       "customType": "regex",
@@ -22,6 +40,40 @@
   ],
   "packageRules": [
     {
+      "description": "One pull request for all action updates",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "One pull request for the gha-ci app's Python dependencies",
+      "matchFileNames": ["gha-ci/**"],
+      "matchManagers": ["pep621"],
+      "groupName": "gha-ci Python dependencies"
+    },
+    {
+      "description": "gha-ci pins uv three times (the Dockerfile's uv image, the caller's UV_VERSION, policy-check's uv-version); move them together",
+      "matchPackageNames": ["astral-sh/uv", "ghcr.io/astral-sh/uv"],
+      "groupName": "uv"
+    },
+    {
+      "description": "Tools downloaded and checked against pinned checksums, which Renovate can't update",
+      "matchPackageNames": [
+        "helm/helm",
+        "kubernetes-sigs/kustomize",
+        "kyverno/kyverno",
+        "google/go-containerregistry"
+      ],
+      "addLabels": ["checksums"],
+      "prBodyNotes": [
+        "This tool is downloaded and checked against pinned SHA-256 checksums. Copy the new ones from the release's checksum file into this pull request; until then its checks fail."
+      ]
+    },
+    {
+      "description": "The organization template calls the shared workflow at @v1 on purpose (see gha-ci/README.md, \"Pinning\"), so don't pin it",
+      "matchFileNames": ["gha-ci/workflow-templates/**"],
+      "enabled": false
+    },
+    {
       "description": "The CLI the workflow installs (Renovate's github-actions manager reads dagger-for-github's version input) and the module's engine must match, so bump them together",
       "matchPackageNames": ["dagger/dagger"],
       "groupName": "dagger"
@@ -33,7 +85,7 @@
       "enabled": false
     },
     {
-      "description": "The ttl.sh image in the Kustomize overlays is our own throwaway build, not a dependency",
+      "description": "The ttl.sh images in the Helm values and Kustomize overlays are our own throwaway builds, not dependencies; the pipelines set them at render time",
       "matchPackageNames": ["ttl.sh/**"],
       "enabled": false
     }

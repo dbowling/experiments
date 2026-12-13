@@ -36,17 +36,49 @@ env:
   # Docker build context, holding the Dockerfile.
   CONTEXT: &context .
   PLATFORMS: &platforms linux/amd64,linux/arm64
-  # Runs once per platform against the built image, with IMAGE and PLATFORM set.
+  # Smoke test: a short bash script your team writes for your app. It runs
+  # once per platform right after the build, before any scan or publish, with
+  # IMAGE set to a local tag of that platform's image and PLATFORM to
+  # linux/amd64 or linux/arm64 (arm64 runs under QEMU, so allow for slower
+  # startup). Any failing command fails the Build job, so nothing is scanned
+  # or published; the output is in that job's log under "Smoke test on
+  # <platform>". Empty skips it. Examples:
+  #   a CLI:      docker run --rm "$IMAGE" --version
+  #   a web app:  docker run -d --name app -p 8080:8080 "$IMAGE"
+  #               curl -fsS --retry 30 --retry-all-errors --retry-delay 1 \
+  #                 http://localhost:8080/healthz
+  #               docker rm -f app
   SMOKE_TEST: &smoke-test |
     docker run --rm "$IMAGE" --version
-  # A chart that reads image.repository, image.tag and image.digest.
+  # The Helm chart directory, relative to the repository root. It must read
+  # image.repository, image.tag and image.digest. Delete it (and helm-chart
+  # under `with:`) if you don't use Helm.
   HELM_CHART: &helm-chart deploy/helm/your-app
-  # Overlays whose kustomization names the image KUSTOMIZE_IMAGE_NAME.
+  # Kustomize overlays to render and check: one directory per line, relative
+  # to the repository root, as many as you deploy (dev, test, prod...). Each
+  # is built on its own into kustomize-<folder name>.yaml, checked by Trivy and
+  # Kyverno, and published by digest, so folder names must differ. Delete it
+  # (and kustomize-overlays under `with:`) if you don't use Kustomize.
   KUSTOMIZE_OVERLAYS: &kustomize-overlays |
     deploy/kustomize/overlays/dev
     deploy/kustomize/overlays/prod
+  # The stand-in image name in your Kustomize base. The base can't know which
+  # image a run builds, so it names one:
+  #   containers:
+  #     - name: app
+  #       image: your-app     # <- this name
+  # For every overlay, the pipeline runs
+  # `kustomize edit set image your-app=<the image it built>`, which replaces
+  # it (and any newName/newTag the overlay sets) with that run's image: by
+  # tag on pull requests, by digest when publishing. It must match the base
+  # exactly; if it doesn't, the overlay renders unchanged.
   KUSTOMIZE_IMAGE_NAME: &kustomize-image-name your-app
-  # Your Kyverno ValidatingPolicies, checked on top of the organization defaults.
+  # Your repository's own Kyverno policies, checked together with the
+  # organization defaults that come with the shared workflow. One file or
+  # directory per line, relative to the repository root; a directory's YAML
+  # files are all read. They must be Kyverno ValidatingPolicy resources
+  # (policies.kyverno.io/v1). Policies from another repository aren't
+  # supported yet.
   POLICIES: &policies policies
   # Severities that fail the Trivy gates. Unfixed vulnerabilities never do.
   FAIL_ON: &fail-on HIGH,CRITICAL
@@ -61,8 +93,14 @@ concurrency:
 jobs:
   # Add your own test job and list it under `needs:` below.
 
+  # The container pipeline itself. This job calls the shared, reusable
+  # workflow (container-ci.yml) with the settings above. That workflow builds
+  # the multi-arch image, runs the smoke test, scans the image, the rendered
+  # manifests and the source, and, when `publish` is true, pushes, signs and
+  # attests the image and chart. Its jobs appear as "Container / ..." checks.
   container:
     name: Container
+    # needs: [test]
     # Recommended: pin to the commit SHA that v1 points at, keeping "# v1" as
     # a comment, and let Renovate keep it current. Leaving @v1 takes every v1
     # change automatically, on your next run.

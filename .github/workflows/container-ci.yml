@@ -27,11 +27,15 @@ on:
         type: string
         required: true
       context:
-        description: Docker build context.
+        description: Docker build context, relative to the repository root.
         type: string
         default: "."
       dockerfile:
-        description: Path to the Dockerfile. Empty means <context>/Dockerfile.
+        description: >-
+          Path to the Dockerfile, relative to the repository root. Empty means
+          <context>/Dockerfile. One call builds one image: a repository with
+          several Dockerfiles calls this workflow once per image, each call
+          with its own image, context and dockerfile (see gha-ci/README.md).
         type: string
         default: ""
       platforms:
@@ -40,8 +44,13 @@ on:
         default: linux/amd64,linux/arm64
       version:
         description: >-
-          SemVer for the image tag and chart. Empty means the tag's version
-          when run for a vX.Y.Z tag, otherwise 0.0.0-g<short sha>.
+          The image tag, and the chart's version and appVersion. Because one
+          string is both, it must be SemVer without a +build part:
+          MAJOR.MINOR.PATCH with an optional -prerelease, such as 1.4.0,
+          2.0.0-rc.1 or (CalVer) 2026.12.1. A leading v is dropped. Two-part
+          versions, +build and names like latest are rejected. Empty: the
+          version from the tag when the run is for a vX.Y.Z tag, otherwise
+          0.0.0-g<short commit sha>.
         type: string
         default: ""
       publish:
@@ -71,7 +80,11 @@ on:
         type: string
         default: ""
       source-dir:
-        description: Directory for the source scan (dependencies and secrets).
+        description: >-
+          Directory for the source scan (Trivy fs: vulnerable dependencies in
+          lockfiles, and committed secrets), relative to the repository root.
+          Empty or "." scans the whole repository. The scan can't be turned
+          off: publishing needs it to pass.
         type: string
         default: "."
       fail-on:
@@ -83,17 +96,44 @@ on:
         type: boolean
         default: true
       trivyignores:
-        description: Comma-separated .trivyignore files in the calling repository.
+        description: >-
+          Comma-separated ignore files in the calling repository, relative to
+          its root. Empty: Trivy reads .trivyignore at the root if there is
+          one, and carries on if there isn't. Setting this replaces that
+          default, so list .trivyignore too to keep it. A listed file that
+          doesn't exist fails the scan.
         type: string
         default: ""
       policies:
-        description: Kyverno policy files or directories in the calling repository, one per line, added to the organization defaults.
+        description: >-
+          The calling repository's own Kyverno policy files or directories,
+          one per line, relative to its root. They're checked in addition to
+          the organization defaults, which live with the shared actions
+          (.github/actions/policy-check/policies) and reach every caller
+          through the ref.
         type: string
         default: ""
       policy-command:
-        description: Replace the built-in Kyverno check with this bash command (see .github/actions/policy-check).
+        description: >-
+          Replace the built-in Kyverno check with this bash command, run from
+          the repository root with uv and Kyverno on PATH. It gets
+          MANIFESTS_DIR; MANIFESTS_INDEX, a JSON list of each rendered file
+          with its source (helm or kustomize) and chart or overlay path;
+          POLICY_PATHS and DEFAULT_POLICIES_DIR. Exit non-zero to fail. See
+          "Policy checks" in gha-ci/README.md for an example that passes
+          per-file flags.
         type: string
         default: ""
+    # Placeholder for a self-hosted registry's credentials (see "Log in to a
+    # self-hosted registry" in the publish job). Callers pass them with
+    # `secrets: inherit` or by name.
+    # secrets:
+    #   REGISTRY_USERNAME:
+    #     description: User for the self-hosted registry.
+    #     required: false
+    #   REGISTRY_PASSWORD:
+    #     description: Password or token for the self-hosted registry.
+    #     required: false
     outputs:
       version:
         description: The version used for the image tag and chart.
@@ -142,12 +182,18 @@ jobs:
             if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
               VERSION="${BASH_REMATCH[1]}"
             else
+              # The g keeps the prerelease part non-numeric whatever the sha.
               VERSION="0.0.0-g${SHA:0:7}"
             fi
           fi
-          # Valid both as a Docker tag and as a Helm chart version.
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::version must be SemVer without build metadata, e.g. 1.2.3 or 1.2.3-rc.1, not: $VERSION"
+          VERSION="${VERSION#v}"
+          # One string is the image tag and the chart's version, so it must be
+          # valid as both: MAJOR.MINOR.PATCH, optionally -prerelease (dot-
+          # separated; numeric parts without leading zeros, which Helm
+          # rejects). No +build part: image tags can't contain "+".
+          ident='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-$ident(\.$ident)*)?$ ]]; then
+            echo "::error::version must look like 1.2.3 or 1.2.3-rc.1 (SemVer without +build), not: $VERSION"
             exit 1
           fi
           # QEMU is only needed for platforms the amd64 runner can't run natively.
@@ -253,8 +299,14 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Runs each platform's image; arm64 runs under QEMU. The images come from
-      # the same build cache as the layout above.
+      # Smoke test: proves each platform's image starts and does its basic job
+      # before anything is scanned or published. The caller's `smoke-test`
+      # script runs once per platform, with IMAGE set to a local tag for that
+      # platform's image and PLATFORM to the platform (arm64 runs under QEMU).
+      # A non-zero exit fails this job, so the scans and publish never run.
+      # `docker run` needs the image in the runner's Docker daemon, so each
+      # platform is loaded from the same build cache as the layout above: the
+      # same layers, though not the layout's own files.
       - name: Smoke test
         if: inputs.smoke-test != ''
         env:
@@ -274,6 +326,11 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Hands the built image to later jobs. Each job runs on a fresh machine,
+      # so the OCI layout (the multi-platform index, each platform's manifest
+      # and the layers) goes up as an artifact for 7 days. scan-image
+      # downloads it to scan each platform, and publish downloads it to push
+      # those exact bytes, so what's published is exactly what was scanned.
       - name: Upload the image layout
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -284,6 +341,13 @@ jobs:
           # Layers are compressed already.
           compression-level: 0
 
+  # Trivy image scan, one job per platform (the arm64 image's packages aren't
+  # the amd64 image's). Trivy lists every package in the image: OS packages
+  # from the base image's package database, and language packages, such as
+  # the Python packages in the app's virtual environment. It matches them
+  # against its vulnerability database and searches the layers for secrets
+  # (keys, tokens). The gate fails on findings at `fail-on` severities that
+  # have a fix. The same scan writes the CycloneDX SBOM that publish attests.
   scan-image:
     name: Scan image (${{ matrix.platform }})
     needs: [meta, build]
@@ -330,6 +394,8 @@ jobs:
         uses: $/.github/actions/trivy-scan
         with:
           name: image-${{ matrix.slug }}
+          # Unique per image, for repositories that build several.
+          category: trivy-${{ needs.meta.outputs.prefix }}-image-${{ matrix.slug }}
           scan-type: image
           input: ${{ runner.temp }}/selected
           scanners: vuln,secret
@@ -347,6 +413,11 @@ jobs:
           path: ${{ runner.temp }}/reports
           retention-days: 7
 
+  # Renders the Helm chart and Kustomize overlays to plain YAML, pointed at
+  # this run's image (render-manifests), then checks that YAML two ways:
+  # Trivy's Kubernetes misconfiguration checks, and Kyverno with the
+  # organization's default policies plus the repository's own. Skipped when
+  # the caller sets neither a chart nor overlays.
   manifests:
     name: Check manifests
     needs: meta
@@ -375,6 +446,7 @@ jobs:
         uses: $/.github/actions/trivy-scan
         with:
           name: manifests
+          category: trivy-${{ needs.meta.outputs.prefix }}-manifests
           scan-type: config
           target: rendered
           fail-on: ${{ inputs.fail-on }}
@@ -400,6 +472,12 @@ jobs:
             reports
           retention-days: 7
 
+  # Trivy filesystem scan of the repository's source (`source-dir`), without
+  # building anything. It finds vulnerable dependencies declared in lockfiles
+  # and manifests (uv.lock, package-lock.json, go.sum, pom.xml and so on),
+  # including dev and test dependencies that never reach the image, and
+  # secrets committed to the repository. The image scan covers what's
+  # actually shipped; this covers what's in the code.
   scan-source:
     name: Scan source
     needs: meta
@@ -415,8 +493,9 @@ jobs:
         uses: $/.github/actions/trivy-scan
         with:
           name: source
+          category: trivy-${{ needs.meta.outputs.prefix }}-source
           scan-type: fs
-          target: ${{ inputs.source-dir }}
+          target: ${{ inputs.source-dir || '.' }}
           scanners: vuln,secret
           fail-on: ${{ inputs.fail-on }}
           ignore-unfixed: ${{ inputs.ignore-unfixed }}
@@ -466,9 +545,12 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/reports
 
-      # Bump the version and both checksums together, from the release's checksums.txt.
+      # To upgrade, change the version and both checksums, from the release's
+      # checksums.txt. Renovate proposes the version; the checksums are
+      # updated by hand in that pull request.
       - name: Install crane
         env:
+          # renovate: datasource=github-releases depName=google/go-containerregistry
           CRANE_VERSION: v0.22.1
           SHA256_X64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
           SHA256_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
@@ -486,8 +568,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" crane
 
-      # ttl.sh needs no login. For a registry other than ghcr.io, add a login
-      # step here (and a secret for it) in the shared workflow.
+      # ttl.sh needs no login, and ghcr.io uses the job's own token.
       - name: Log in to GHCR
         if: startsWith(inputs.image, 'ghcr.io/')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -495,6 +576,29 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      # Placeholder: a self-hosted registry (Harbor, Artifactory, Nexus...).
+      # To use one:
+      #   1. Uncomment the `secrets:` block under `on.workflow_call` above.
+      #   2. Uncomment this step and replace registry.example.com.
+      #   3. Uncomment the Helm login in "Push the chart" below.
+      #   4. In each caller, pass the secrets on the `container` job:
+      #        secrets:
+      #          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      #          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+      # docker/login-action writes ~/.docker/config.json, which crane and
+      # cosign read, so the push, signatures and attestations use this login.
+      # Helm keeps a login of its own. A registry behind a private CA also
+      # needs that CA trusted on the runner (self-hosted runners usually
+      # have it).
+      #
+      # - name: Log in to a self-hosted registry
+      #   if: startsWith(inputs.image, 'registry.example.com/')
+      #   uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      #   with:
+      #     registry: registry.example.com
+      #     username: ${{ secrets.REGISTRY_USERNAME }}
+      #     password: ${{ secrets.REGISTRY_PASSWORD }}
 
       # Push the layout that was scanned, byte for byte, so the digest that
       # gets signed is the digest that passed the gates.
@@ -556,6 +660,9 @@ jobs:
         env:
           PACKAGE: ${{ steps.release.outputs.chart-package }}
           GH_TOKEN: ${{ github.token }}
+          # Self-hosted registry placeholder:
+          # REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          # REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
           HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
           HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
           HELM_DATA_HOME: ${{ runner.temp }}/helm/data
@@ -564,6 +671,11 @@ jobs:
           if [[ "$IMAGE" == ghcr.io/* ]]; then
             "$RUNNER_TEMP/bin/helm" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           fi
+          # Self-hosted registry placeholder:
+          # if [[ "$IMAGE" == registry.example.com/* ]]; then
+          #   "$RUNNER_TEMP/bin/helm" registry login registry.example.com \
+          #     --username "$REGISTRY_USERNAME" --password-stdin <<< "$REGISTRY_PASSWORD"
+          # fi
           # render-manifests installed helm into $RUNNER_TEMP/bin.
           out="$("$RUNNER_TEMP/bin/helm" push "$PACKAGE" "oci://$IMAGE/charts" 2>&1)"
           echo "$out"

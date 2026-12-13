@@ -73,11 +73,10 @@ data for a `pkg:generic` package. So:
   "actionable" report with jq (vulnerabilities with `Status == "fixed"`, plus
   every secret and failed misconfiguration). The gate, the SARIF and the
   table all come from that one scan.
-- **Pin it.** According to the Dagger branch's README, Trivy 0.69.4 to 0.69.6
-  [were compromised in March 2026](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23).
-  Here `trivy-action` is pinned by commit SHA and Trivy by version in one
-  place, the `trivy-scan` action, so a bump is one reviewed change for every
-  repository.
+- **Pin it.** A scanner runs with the job's token and sees the code, so a
+  floating tag is a risk. Here `trivy-action` is pinned by commit SHA and
+  Trivy by version in one place, the `trivy-scan` action, so a bump is one
+  reviewed change for every repository.
 - **"Cache save failed" is harmless.** When two Trivy jobs start together
   with an empty cache, both try to save the Trivy binary under the same key,
   and one gets a warning annotation. It happens only on a branch's first run,
@@ -85,6 +84,15 @@ data for a `pkg:generic` package. So:
 - **Fork pull requests can't upload SARIF**: their token has no
   `security-events: write`. The upload step is skipped for them, and the gate
   still runs.
+- **`.trivyignore` at the root is already the default.** Trivy reads it from
+  the working directory when it exists and carries on when it doesn't. Setting
+  `trivy-action`'s `trivyignores` input replaces that default, and a listed
+  file that's missing fails the step ("cannot find ignorefile"). So the input
+  stays empty unless a repository needs other files.
+- **One SARIF category per scan and image.** A new upload replaces earlier
+  results with the same category on the same ref. With two images in one
+  repository, `trivy-image-linux-amd64` from one would wipe the other's, so
+  the categories include the image name.
 
 <a id="python-image"></a>
 ## The official Python image
@@ -101,7 +109,7 @@ data for a `pkg:generic` package. So:
 - **Builder and runtime must use the same Python image.** The virtual
   environment records the interpreter's path and version, so a venv built on
   3.14.11 doesn't run on 3.13 or under a different path. Both stages use the
-  same tag and digest, and Dependabot bumps them together.
+  same tag and digest, and Renovate bumps them together.
 - **uv in Docker.** Use the cache and bind mounts, and run
   `uv sync --no-install-project` first, so a source change doesn't reinstall
   dependencies. `--no-editable` copies the project into the venv, so the
@@ -192,6 +200,12 @@ and the push use the layout.
   resource were applied together. Each rendered file is one cluster's worth
   of resources anyway, so the action applies them one at a time.
 - `kyverno apply` exits 1 when a policy fails. That's all the gate needs.
+- **Policies from a GitHub URL need `--git-branch`.** `kyverno apply
+  https://github.com/<owner>/<repo>/<path> --git-branch <ref>` loads them
+  from a public repository. Without `--git-branch`, the CLI takes the rest of
+  the URL path as the branch and fails ("couldn't find remote ref
+  refs/heads/<path>"). A private repository needs a token, so fetching with a
+  checkout step is simpler there.
 
 <a id="reusable-workflows"></a>
 ## Reusable workflows
@@ -218,6 +232,12 @@ and the push use the layout.
 - **Workflow templates** need an organization's `.github` repository and a
   `.properties.json` file. `$default-branch` is filled in only by the
   template picker.
+- **Validate `version` before Helm sees it.** Helm accepts versions that
+  aren't SemVer (`1.2`, `2026.01.05`) and rejects some that the image tag
+  would allow (`1.2.3-01`: "version segment starts with 0"), and a tag can't
+  hold `+`. The `meta` job drops a leading `v` and accepts only three numbers
+  with an optional SemVer prerelease, so a bad version fails in seconds,
+  before the build.
 - **`set -o pipefail` and `| head`.** `kyverno version | head -1` failed in CI
   with exit 141 (SIGPIPE) but not locally: `head` exits early, and pipefail
   turns that into a failure. Use `sed -n 1p`, which reads all of its input.
@@ -236,10 +256,24 @@ and the push use the layout.
   share the name; Ubuntu's `apt install yq` gives the Python one. Their syntax
   differs. GitHub's hosted images have mikefarah's. The `render-manifests`
   action checks for it, so a self-hosted runner fails with a clear message.
-- **Dependabot can't bump download checksums.** It updates SHA-pinned
-  actions, base image digests and `uv.lock`, but not the pinned Helm,
-  Kustomize, Kyverno and crane versions and checksums inside the actions.
-  Renovate's regex manager can. `cooldown` (7 days here) waits out releases
-  that are pulled soon after publishing.
-- **Dependabot `directories`** takes globs, so `/.github/actions/*` covers
-  every composite action with one entry.
+- **Renovate bumps a pinned version, not its checksum.** Its built-in managers
+  cover SHA-pinned actions (composite actions included), base image digests
+  and `uv.lock`. For the tools the actions download, a `# renovate:` comment
+  and a regex manager let it propose the new version, but it can't compute
+  the new checksums: the hosted app has no step that downloads the release
+  (`postUpgradeTasks` only runs on a self-hosted Renovate). So those pull
+  requests fail until someone pastes the checksums in. That's a feature: the
+  failing check is what makes a person look at the new binary.
+- **Renovate's github-actions manager reads some action inputs.** It sees
+  `setup-uv`'s `version`, `cosign-installer`'s `cosign-release` and
+  `trivy-action`'s `version` as dependencies, but here their values are
+  expressions (`${{ inputs.… }}`), which it can't update. The `# renovate:`
+  comments on the inputs' defaults cover them instead.
+- **Renovate reads only one config file.** It stops at the first of
+  `renovate.json`, `renovate.json5`, `.github/renovate.json`, … that it finds,
+  so a second config elsewhere in the repository is ignored. Keep one, at
+  the root.
+- **`renovate --platform=local` reads files from git.** An uncommitted config
+  isn't found. To test one, pass it with `RENOVATE_CONFIG_FILE` and
+  `--dry-run=extract`, which lists every dependency it would track without a
+  token. Renovate needs Node 24 or later.

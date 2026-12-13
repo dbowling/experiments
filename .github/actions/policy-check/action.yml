@@ -26,7 +26,9 @@ inputs:
   command:
     description: >-
       Run this bash command instead of the built-in `kyverno apply`. It gets
-      MANIFESTS_DIR, POLICY_PATHS (one per line, defaults first) and
+      MANIFESTS_DIR, MANIFESTS_INDEX (MANIFESTS_DIR/manifests.json, listing
+      each rendered file with its source, helm or kustomize, and the chart or
+      overlay path), POLICY_PATHS (one per line, defaults first) and
       DEFAULT_POLICIES_DIR in its environment, and fails the check by exiting
       non-zero. uv is installed when this is set.
     required: false
@@ -34,17 +36,20 @@ inputs:
   uv-version:
     description: uv version to install when `command` is set.
     required: false
+    # renovate: datasource=github-releases depName=astral-sh/uv
     default: "0.13.15"
 
 runs:
   using: composite
   steps:
-    # Bump the version and both checksums together, from the release's
-    # checksums.txt. Dependabot can't update these; Renovate can with a
-    # regex manager (see gha-ci/README.md).
+    # To upgrade, change the version and both checksums, from the release's
+    # checksums.txt. Renovate proposes the version (see the `# renovate:`
+    # comment); the checksums are updated by hand in that pull request, and
+    # until they are, the check fails.
     - name: Install the Kyverno CLI
       shell: bash
       env:
+        # renovate: datasource=github-releases depName=kyverno/kyverno
         KYVERNO_VERSION: v1.20.0
         SHA256_X64: 06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2
         SHA256_ARM64: 7d002205369f8ebb8a5570efb6a1bfc4fa02e67ca74d6d8cf2f27783e0e54759
@@ -96,7 +101,8 @@ runs:
 
         if [ -n "$COMMAND" ]; then
           # Your CLI takes over from here.
-          export MANIFESTS_DIR DEFAULT_POLICIES_DIR
+          MANIFESTS_INDEX="$MANIFESTS_DIR/manifests.json"
+          export MANIFESTS_DIR MANIFESTS_INDEX DEFAULT_POLICIES_DIR
           POLICY_PATHS="$(printf '%s\n' "${policies[@]}")"
           export POLICY_PATHS
           echo "Running the custom policy command"

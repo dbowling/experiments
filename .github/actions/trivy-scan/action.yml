@@ -4,8 +4,7 @@
 # derive a table, SARIF for code scanning and (optionally) a CycloneDX SBOM
 # from that same report, and fail on actionable findings at the chosen
 # severities. Wraps aquasecurity/trivy-action, pinned to a commit SHA, with an
-# explicit Trivy version. Trivy 0.69.4-0.69.6 were compromised in March 2026,
-# so neither one floats.
+# explicit Trivy version, so neither changes without a reviewed edit here.
 #
 # Teams that reference this action by tag pick up changes made here on their
 # next run. Add organization-wide steps in the marked section below.
@@ -14,8 +13,15 @@ description: Scan an image, filesystem or rendered config with Trivy; report, up
 
 inputs:
   name:
-    description: Short name for this scan, used in file names and as the SARIF category, e.g. image-linux-amd64.
+    description: Short name for this scan, used in file names and the job summary, e.g. image-linux-amd64.
     required: true
+  category:
+    description: >-
+      Code-scanning category for the SARIF upload; empty means trivy-<name>.
+      Results with the same category on the same commit replace each other,
+      so a run that scans several images needs one category per image.
+    required: false
+    default: ""
   scan-type:
     description: image, fs or config.
     required: false
@@ -47,7 +53,12 @@ inputs:
     required: false
     default: "true"
   trivyignores:
-    description: Comma-separated .trivyignore files (paths in the workspace).
+    description: >-
+      Comma-separated ignore files, relative to the workspace (the repository
+      root). Empty: Trivy reads .trivyignore at the root if there is one, and
+      carries on if there isn't. Setting this replaces that default, so list
+      .trivyignore too to keep it. A listed file that doesn't exist fails the
+      scan.
     required: false
     default: ""
   sbom:
@@ -65,6 +76,7 @@ inputs:
   trivy-version:
     description: Trivy release to run.
     required: false
+    # renovate: datasource=github-releases depName=aquasecurity/trivy
     default: v0.77.0
 
 outputs:
@@ -166,6 +178,42 @@ runs:
     #   env:
     #     REPORT: ${{ steps.files.outputs.report }}
     #   run: curl -fsS --data-binary "@$REPORT" https://tracker.example.com/api/trivy
+    #
+    # A mock-up: send the SBOM to the LCAB documentation service, so the
+    # application's page lists what each released image contains. It runs only
+    # for scans that make an SBOM (the image scans, one per platform) and only
+    # on pushes to the default branch, so pull requests don't document images
+    # that never ship. To record only images that were actually published,
+    # move it to the publish job in container-ci.yml, after signing.
+    #
+    # Authentication, either way:
+    #   - GitHub OIDC, as below, with no stored secret: LCAB trusts tokens that
+    #     GitHub issues to this organization's workflows (checking the
+    #     token's repository and audience). The scan-image job then needs
+    #     `id-token: write`.
+    #   - A token: composite actions can't read secrets, so add an input here,
+    #     a `secrets:` entry to container-ci.yml, and have callers pass it.
+    #
+    # - name: Send the SBOM to LCAB
+    #   if: >-
+    #     inputs.sbom == 'true' && github.event_name == 'push' &&
+    #     github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    #   shell: bash
+    #   env:
+    #     SBOM: ${{ steps.convert.outputs.sbom }}
+    #     NAME: ${{ inputs.name }}
+    #     LCAB_URL: https://lcab.example.com/api/v1
+    #   run: |
+    #     set -euo pipefail
+    #     token="$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+    #       "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=lcab" | jq -r .value)"
+    #     jq -n --arg app "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg scan "$NAME" \
+    #       --arg build "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+    #       --slurpfile sbom "$SBOM" \
+    #       '{application: $app, commit: $commit, scan: $scan, build: $build, sbom: $sbom[0]}' |
+    #       curl -fsS -X POST "$LCAB_URL/applications/sbom" \
+    #         -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+    #         --data-binary @-
     # ------------------------------------------------------------------------
 
     - name: Upload to code scanning
@@ -176,7 +224,7 @@ runs:
       uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
       with:
         sarif_file: ${{ inputs.output-dir }}/${{ inputs.name }}.sarif
-        category: trivy-${{ inputs.name }}
+        category: ${{ inputs.category || format('trivy-{0}', inputs.name) }}
 
     - name: Summarize and gate
       shell: bash

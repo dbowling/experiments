@@ -43,9 +43,21 @@ env:
   # The app: build context (holding the Dockerfile) and its uv project.
   APP_DIR: &app-dir gha-ci/app
   PYTHON_VERSION: "3.14"
+  # renovate: datasource=github-releases depName=astral-sh/uv
   UV_VERSION: "0.13.15"
   PLATFORMS: &platforms linux/amd64,linux/arm64
-  # Runs once per platform against the freshly built image.
+  # Smoke test: a short bash script the app team writes, and should change.
+  # This one only fits this CLI. It runs once per platform right after the
+  # build, before any scan or publish, with IMAGE set to a local tag of that
+  # platform's image and PLATFORM to linux/amd64 or linux/arm64 (arm64 runs
+  # under QEMU, so allow for slower startup). Any failing command fails the
+  # Build job, so nothing is scanned or published; the output is in that
+  # job's log under "Smoke test on <platform>". Empty skips it. Examples:
+  #   a CLI:      docker run --rm "$IMAGE" --version
+  #   a web app:  docker run -d --name app -p 8080:8080 "$IMAGE"
+  #               curl -fsS --retry 30 --retry-all-errors --retry-delay 1 \
+  #                 http://localhost:8080/healthz
+  #               docker rm -f app
   SMOKE_TEST: &smoke-test |
     out="$(docker run --rm "$IMAGE" --verbose)"
     echo "$out"
@@ -54,14 +66,42 @@ env:
       linux/amd64) grep -q 'on x86_64$' <<< "$out" ;;
       linux/arm64) grep -q 'on aarch64$' <<< "$out" ;;
     esac
+  # The Helm chart directory, relative to the repository root. Delete it (and
+  # helm-chart under `with:`) if you don't use Helm.
   HELM_CHART: &helm-chart gha-ci/deploy/helm/gha-ci-hello
+  # Kustomize overlays to render and check: one directory per line, relative
+  # to the repository root, as many as you deploy (dev, test, prod...). Each
+  # is built on its own into kustomize-<folder name>.yaml, checked by Trivy and
+  # Kyverno, and published by digest, so folder names must differ. Delete it
+  # (and kustomize-overlays under `with:`) if you don't use Kustomize.
+  # For example:
+  #   KUSTOMIZE_OVERLAYS: &kustomize-overlays |
+  #     deploy/overlays/dev
+  #     deploy/overlays/test
+  #     deploy/overlays/prod
   KUSTOMIZE_OVERLAYS: &kustomize-overlays |
     gha-ci/deploy/kustomize/overlays/dev
     gha-ci/deploy/kustomize/overlays/prod
-  # The placeholder image name in the Kustomize base.
+  # The stand-in image name in your Kustomize base. The base can't know which
+  # image a run builds, so it names one:
+  #   containers:
+  #     - name: app
+  #       image: gha-ci-hello     # <- this name
+  # For every overlay, the pipeline runs
+  # `kustomize edit set image gha-ci-hello=<the image it built>`, which
+  # replaces it (and any newName/newTag the overlay sets) with that run's
+  # image: by tag on pull requests, by digest when publishing. It must match
+  # the base exactly; if it doesn't, the overlay renders unchanged.
   KUSTOMIZE_IMAGE_NAME: &kustomize-image-name gha-ci-hello
-  # Repository policies, checked on top of the organization defaults.
+  # Your repository's own Kyverno policies, checked together with the
+  # organization defaults that come with the shared workflow. One file or
+  # directory per line, relative to the repository root; a directory's YAML
+  # files are all read. They must be Kyverno ValidatingPolicy resources
+  # (policies.kyverno.io/v1). Policies from another repository aren't
+  # supported yet.
   POLICIES: &policies gha-ci/policies
+  # What the source scan covers, relative to the repository root. Empty or
+  # "." means the whole repository.
   SOURCE_DIR: &source-dir gha-ci
   # Severities that fail the Trivy gates. Unfixed vulnerabilities never do.
   FAIL_ON: &fail-on HIGH,CRITICAL
@@ -101,6 +141,12 @@ jobs:
       - name: Test
         run: uv run pytest
 
+  # The container pipeline itself. This job calls the shared, reusable
+  # workflow (container-ci.yml) with the settings above. That workflow builds
+  # the multi-arch image, runs the smoke test, scans the image, the rendered
+  # manifests and the source, and, when `publish` is true, pushes, signs and
+  # attests the image and chart. Its jobs appear as "Container / ..." checks.
+  # `needs: test` makes it wait for the unit tests.
   container:
     name: Container
     needs: test
