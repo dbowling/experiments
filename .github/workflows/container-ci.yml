@@ -79,6 +79,24 @@ on:
         description: The placeholder image name the overlays use.
         type: string
         default: ""
+      manifests:
+        description: >-
+          Plain Kubernetes YAML to check and publish, for repositories without
+          Helm or Kustomize: files or directories, relative to the repository
+          root, one per line. Each line becomes raw-<file or directory
+          name>.yaml, checked like the Helm and Kustomize output. A
+          directory's .yaml and .yml files are joined in name order;
+          subdirectories aren't read. Empty skips them.
+        type: string
+        default: ""
+      manifests-image-name:
+        description: >-
+          The placeholder image name in those manifests, usually the same as
+          kustomize-image-name. Every `image:` with this name (alone, or with
+          a :tag or @digest) becomes this run's image: by tag on pull
+          requests, by digest at publish. Empty checks them as written.
+        type: string
+        default: ""
       source-dir:
         description: >-
           Directory for the source scan (Trivy fs: vulnerable dependencies in
@@ -118,7 +136,7 @@ on:
           Replace the built-in Kyverno check with this bash command, run from
           the repository root with uv and Kyverno on PATH. It gets
           MANIFESTS_DIR; MANIFESTS_INDEX, a JSON list of each rendered file
-          with its source (helm or kustomize) and chart or overlay path;
+          with its source (helm, kustomize or raw) and the path it came from;
           POLICY_PATHS and DEFAULT_POLICIES_DIR. Exit non-zero to fail. See
           "Policy checks" in gha-ci/README.md for an example that passes
           per-file flags.
@@ -349,7 +367,7 @@ jobs:
   # (keys, tokens). The gate fails on findings at `fail-on` severities that
   # have a fix. The same scan writes the CycloneDX SBOM that publish attests.
   scan-image:
-    name: Scan image (${{ matrix.platform }})
+    name: Scan image for CVEs and secrets (${{ matrix.platform }})
     needs: [meta, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -413,15 +431,15 @@ jobs:
           path: ${{ runner.temp }}/reports
           retention-days: 7
 
-  # Renders the Helm chart and Kustomize overlays to plain YAML, pointed at
-  # this run's image (render-manifests), then checks that YAML two ways:
-  # Trivy's Kubernetes misconfiguration checks, and Kyverno with the
-  # organization's default policies plus the repository's own. Skipped when
-  # the caller sets neither a chart nor overlays.
+  # Renders the Helm chart, Kustomize overlays and plain manifests to YAML,
+  # pointed at this run's image (render-manifests), then checks that YAML
+  # two ways: Trivy's Kubernetes misconfiguration checks, and Kyverno with
+  # the organization's default policies plus the repository's own. Skipped
+  # when the caller sets none of them.
   manifests:
     name: Check manifests
     needs: meta
-    if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+    if: inputs.helm-chart != '' || inputs.kustomize-overlays != '' || inputs.manifests != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -440,6 +458,8 @@ jobs:
           helm-values: ${{ inputs.helm-values }}
           kustomize-overlays: ${{ inputs.kustomize-overlays }}
           kustomize-image-name: ${{ inputs.kustomize-image-name }}
+          manifests: ${{ inputs.manifests }}
+          manifests-image-name: ${{ inputs.manifests-image-name }}
           output-dir: rendered
 
       - name: Trivy config scan
@@ -479,7 +499,7 @@ jobs:
   # secrets committed to the repository. The image scan covers what's
   # actually shipped; this covers what's in the code.
   scan-source:
-    name: Scan source
+    name: Scan source for CVEs and secrets
     needs: meta
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -641,7 +661,7 @@ jobs:
 
       - name: Render by digest and package the chart
         id: release
-        if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+        if: inputs.helm-chart != '' || inputs.kustomize-overlays != '' || inputs.manifests != ''
         uses: $/.github/actions/render-manifests
         with:
           image: ${{ steps.push.outputs.ref }}
@@ -650,6 +670,8 @@ jobs:
           helm-values: ${{ inputs.helm-values }}
           kustomize-overlays: ${{ inputs.kustomize-overlays }}
           kustomize-image-name: ${{ inputs.kustomize-image-name }}
+          manifests: ${{ inputs.manifests }}
+          manifests-image-name: ${{ inputs.manifests-image-name }}
           output-dir: ${{ runner.temp }}/release/manifests
           package: "true"
           package-dir: ${{ runner.temp }}/release/charts
@@ -711,7 +733,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the release manifests and chart
-        if: inputs.helm-chart != '' || inputs.kustomize-overlays != ''
+        if: inputs.helm-chart != '' || inputs.kustomize-overlays != '' || inputs.manifests != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.meta.outputs.prefix }}-release

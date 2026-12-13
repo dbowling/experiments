@@ -7,7 +7,7 @@ other repositories. It does what the Dagger pipeline in
 - tests the app;
 - builds a multi-arch image (linux/amd64 and linux/arm64);
 - runs Trivy on the image, the rendered Kubernetes manifests and the source;
-- renders a Helm chart and Kustomize overlays and checks them with Kyverno;
+- renders a Helm chart and Kustomize overlays, adds any plain manifests, and checks them all with Kyverno;
 - once every check passes, publishes to [ttl.sh](https://ttl.sh), signs the image with cosign (keyless), attaches a CycloneDX SBOM to each platform as a signed attestation, and pushes a signed Helm chart.
 
 A repository adopts it with one short workflow file of its own. Everything
@@ -50,6 +50,7 @@ you tick **publish**.
 | `gha-ci/app/` | The example: a Python CLI (uv and click) that prints `hello world`, and its Dockerfile. | **Copy/paste** (as a pattern) |
 | `gha-ci/deploy/helm/gha-ci-hello/` | A Helm chart for a CronJob that runs the CLI. | **Copy/paste** (follow the [values contract](#helm-values-contract)) |
 | `gha-ci/deploy/kustomize/` | A Kustomize base and `dev` and `prod` overlays for the same CronJob. | **Copy/paste** (follow the [image-name contract](#kustomize-image-name-contract)) |
+| `gha-ci/deploy/raw/` | Plain manifests for a `staging` environment: the same CronJob, without Helm or Kustomize. | **Copy/paste** (see [Plain manifests](#plain-manifests)) |
 | `gha-ci/docs/` | Screenshots for this README. | — |
 | `gha-ci/policies/` | Kyverno policies for this repository only, added to the organization defaults. | **Copy/paste** |
 | `renovate.json` | [Renovate](https://docs.renovatebot.com/) updates for the SHA-pinned actions, the base images, `uv.lock` and the tool versions in the actions (see [Pinning](#pinning-v1-or-a-commit-sha)). | **Copy/paste** (the parts you need) |
@@ -87,8 +88,8 @@ because Renovate reads only one config file per repository.
    default) any Dockerfile that builds on amd64 will build for arm64, only
    slower. The smoke test runs on the runner and calls `docker run`, so the
    image itself needs no shell and can be distroless.
-6. **Optional:** a Helm chart, Kustomize overlays and your own Kyverno
-   policies, as described below.
+6. **Optional:** a Helm chart, Kustomize overlays, plain manifests and your
+   own Kyverno policies, as described below.
 7. **Registry.** For `ghcr.io/<owner>/<app>`, `GITHUB_TOKEN` is enough
    (the workflow logs in for you), and ttl.sh needs no login. Any other
    registry needs credentials, which the shared workflow doesn't take yet.
@@ -163,6 +164,8 @@ These are the shared workflow's inputs. Only `image` is required.
 | `helm-values` | — | Extra values files for lint and render, one per line. |
 | `kustomize-overlays` | — | Overlay directories, one per line. Empty skips Kustomize. |
 | `kustomize-image-name` | — | The placeholder image name in your overlays. |
+| `manifests` | — | Plain Kubernetes YAML files or directories, one per line. Empty skips them. See [Plain manifests](#plain-manifests). |
+| `manifests-image-name` | — | The placeholder image name in those manifests. Empty checks them as written. |
 | `source-dir` | `.` | Directory for the source scan (dependencies and secrets), relative to the repository root. Empty or `.` scans the whole repository; the scan can't be turned off. |
 | `fail-on` | `HIGH,CRITICAL` | Severities that fail any Trivy gate. |
 | `ignore-unfixed` | `true` | Don't fail on vulnerabilities with no fix yet. They're still reported, in the job summary and the SBOM. |
@@ -250,15 +253,51 @@ Set `kustomize-image-name` to that placeholder. For each overlay,
 rendered output points at the image this run built (by digest at publish
 time), and your files end the job unchanged.
 
-The rendered files are `helm.yaml` and `kustomize-<overlay folder>.yaml`, so
-overlay folder names must differ. Next to them, `manifests.json` lists each
-file with where it came from:
+### Plain manifests
+
+For an environment kept as plain Kubernetes YAML, list its files or
+directories in `manifests`, one per line:
+
+```yaml
+      manifests: |
+        deploy/manifests/staging
+        deploy/manifests/prod/cronjob.yaml
+      manifests-image-name: your-app
+```
+
+Each line becomes one rendered file, `raw-<file or directory name>.yaml`
+(here `raw-staging.yaml` and `raw-cronjob.yaml`), checked and published like
+the Helm and Kustomize output.
+
+- **Directories:** a directory's `.yaml` and `.yml` files are joined in name
+  order, as `kubectl apply -f <dir>` would apply them, so number them when
+  order matters (`01-namespace.yaml`). Subdirectories aren't read, so list
+  each environment on its own line.
+- **The image:** name your own image with a placeholder, as the Kustomize
+  base does, and set `manifests-image-name` to it. Every `image:` with that
+  name, alone or with a `:tag` or `@digest`, becomes the image this run
+  built: by tag on pull requests, by digest at publish. Other images, such as
+  a sidecar, stay as written, and your files aren't changed.
+- **Without a placeholder,** leave `manifests-image-name` empty and the files
+  are checked exactly as written; an untagged image then fails the
+  organization's no-`:latest` policy. A placeholder that matches no image
+  gives a warning.
+
+This repository's example is [`gha-ci/deploy/raw/staging/`](deploy/raw/staging/).
+
+### Rendered files
+
+The rendered files are `helm.yaml`, `kustomize-<overlay folder>.yaml` and
+`raw-<name>.yaml`, so overlay folder names must differ from each other, and
+so must manifest names. Next to them, `manifests.json` lists each file with
+where it came from:
 
 ```json
 [
   {"file": "helm.yaml", "source": "helm", "path": "gha-ci/deploy/helm/gha-ci-hello"},
   {"file": "kustomize-dev.yaml", "source": "kustomize", "path": "gha-ci/deploy/kustomize/overlays/dev"},
-  {"file": "kustomize-prod.yaml", "source": "kustomize", "path": "gha-ci/deploy/kustomize/overlays/prod"}
+  {"file": "kustomize-prod.yaml", "source": "kustomize", "path": "gha-ci/deploy/kustomize/overlays/prod"},
+  {"file": "raw-staging.yaml", "source": "raw", "path": "gha-ci/deploy/raw/staging"}
 ]
 ```
 
@@ -268,12 +307,15 @@ Each job writes a summary to the run's page on GitHub. Only signed-in users
 see them, so the ones from the publish run in the screenshot above are copied
 here. They were produced by running the same summary steps against that run's
 artifacts and published image, so the numbers and digests are the run's own.
-Two differences:
+Three differences:
 
 - The Kyverno summary names the policy folders as paths in this repository. On
   GitHub the first one is the folder the action was downloaded to.
 - The publish summary comes from the current `sign-attest`, which also checks
   the calling repository and prints the SBOM check.
+- The headings use the scan jobs' current names. The screenshot shows their
+  earlier names, `Scan image (<platform>)` and `Scan source`. The run also
+  predates plain manifests, so it checks three rendered files, not four.
 
 `docker/build-push-action` adds a build summary of its own, which isn't
 copied here.
@@ -288,7 +330,7 @@ copied here.
 | `linux/arm64` | `sha256:81e1f7164151…` | 53.2 MiB |
 
 </details>
-<details><summary><b>Scan image (linux/amd64)</b></summary>
+<details><summary><b>Scan image for CVEs and secrets (linux/amd64)</b></summary>
 
 ### Trivy: `image-linux-amd64`
 
@@ -300,7 +342,7 @@ copied here.
 Gate (fails on HIGH,CRITICAL, actionable only): pass
 
 </details>
-<details><summary><b>Scan image (linux/arm64)</b></summary>
+<details><summary><b>Scan image for CVEs and secrets (linux/arm64)</b></summary>
 
 ### Trivy: `image-linux-arm64`
 
@@ -358,7 +400,7 @@ pass: 5, fail: 0, warn: 0, error: 0, skip: 0
 </details>
 
 </details>
-<details><summary><b>Scan source</b></summary>
+<details><summary><b>Scan source for CVEs and secrets</b></summary>
 
 ### Trivy: `source`
 
@@ -483,8 +525,8 @@ at admission.
 
 ## Policy checks
 
-Every rendered file (`helm.yaml`, `kustomize-dev.yaml`, `kustomize-prod.yaml`)
-goes through two checks:
+Every rendered file (`helm.yaml`, `kustomize-dev.yaml`, `kustomize-prod.yaml`,
+`raw-staging.yaml`) goes through two checks:
 
 1. `trivy config`, which runs Trivy's built-in Kubernetes misconfiguration
    checks, with the same fail-on gate as the image scan.
@@ -527,7 +569,7 @@ The command runs with Kyverno and uv on `PATH`. It gets these variables:
 
 - `MANIFESTS_DIR`: the rendered files;
 - `MANIFESTS_INDEX`: `MANIFESTS_DIR/manifests.json`, listing each file with
-  its source (`helm` or `kustomize`) and the chart or overlay path;
+  its source (`helm`, `kustomize` or `raw`) and the path it came from;
 - `POLICY_PATHS`: one path per line, the organization defaults first;
 - `DEFAULT_POLICIES_DIR`.
 

@@ -73,6 +73,19 @@ env:
   # tag on pull requests, by digest when publishing. It must match the base
   # exactly; if it doesn't, the overlay renders unchanged.
   KUSTOMIZE_IMAGE_NAME: &kustomize-image-name your-app
+  # Plain Kubernetes YAML, for environments without Helm or Kustomize: files
+  # or directories, one per line, relative to the repository root. Each line
+  # is checked like the Helm and Kustomize output, as raw-<name>.yaml, and
+  # published by digest. A directory's .yaml and .yml files are joined in
+  # name order (number them when order matters, like 01-namespace.yaml), and
+  # its subdirectories aren't read, so list each environment on its own line.
+  # The image named MANIFESTS_IMAGE_NAME (alone, or with a :tag or @digest)
+  # becomes the image this run built; other images stay as written. Delete
+  # both (and manifests, manifests-image-name under `with:`) if you don't
+  # use plain manifests.
+  MANIFESTS: &manifests |
+    deploy/manifests/staging
+  MANIFESTS_IMAGE_NAME: &manifests-image-name your-app
   # Your repository's own Kyverno policies, checked together with the
   # organization defaults that come with the shared workflow. One file or
   # directory per line, relative to the repository root; a directory's YAML
@@ -119,6 +132,8 @@ jobs:
       helm-chart: *helm-chart
       kustomize-overlays: *kustomize-overlays
       kustomize-image-name: *kustomize-image-name
+      manifests: *manifests
+      manifests-image-name: *manifests-image-name
       policies: *policies
       fail-on: *fail-on
       # Pushes to the default branch publish; pull requests never do; a

@@ -27,8 +27,8 @@ inputs:
     description: >-
       Run this bash command instead of the built-in `kyverno apply`. It gets
       MANIFESTS_DIR, MANIFESTS_INDEX (MANIFESTS_DIR/manifests.json, listing
-      each rendered file with its source, helm or kustomize, and the chart or
-      overlay path), POLICY_PATHS (one per line, defaults first) and
+      each rendered file with its source, helm, kustomize or raw, and the
+      path it came from), POLICY_PATHS (one per line, defaults first) and
       DEFAULT_POLICIES_DIR in its environment, and fails the check by exiting
       non-zero. uv is installed when this is set.
     required: false

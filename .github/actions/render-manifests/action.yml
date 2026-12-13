@@ -1,14 +1,16 @@
 # Shared by ref: dbowling/experiments/.github/actions/render-manifests@v1
 #
 # What it's for: a repository's deployment config (a Helm chart, Kustomize
-# overlays) isn't what reaches a cluster; the YAML rendered from it is. This
-# action produces that YAML so the pipeline can check it before anything is
-# deployed (Trivy's Kubernetes misconfiguration scan, then Kyverno policies),
-# and publish it alongside the image. It writes, into `output-dir`:
+# overlays, plain manifests) isn't what reaches a cluster; the YAML rendered
+# from it is. This action produces that YAML so the pipeline can check it
+# before anything is deployed (Trivy's Kubernetes misconfiguration scan, then
+# Kyverno policies), and publish it alongside the image. It writes, into
+# `output-dir`:
 #   helm.yaml                  `helm lint --strict`, then `helm template`
 #   kustomize-<overlay>.yaml   `kustomize build`, one file per overlay
-#   manifests.json             an index: each file, whether it came from helm
-#                              or kustomize, and the chart or overlay path
+#   raw-<name>.yaml            plain manifests, one file per `manifests` entry
+#   manifests.json             an index: each file, its source (helm,
+#                              kustomize or raw) and the path it came from
 # With `package: true` it also packages the chart for publishing.
 #
 # "The image" is the one this run built, given in `image`: every render points
@@ -28,11 +30,15 @@
 #     runs `kustomize edit set image <placeholder>=<image>` there. That writes
 #     an `images:` entry, replacing any newName/newTag the overlay set, so the
 #     placeholder becomes the built image. The overlay is restored afterwards.
+#   Plain manifests: the same kind of placeholder, named by
+#     `manifests-image-name`. Every `image:` field that is that name, alone or
+#     with a :tag or @digest, is replaced with the built image (yq). Other
+#     images are left as written, and the source files aren't changed.
 #
 # Used by .github/workflows/container-ci.yml: the `manifests` job renders by
 # tag and checks the result; the `publish` job renders and packages by digest.
 name: Render manifests
-description: Render a Helm chart and Kustomize overlays to plain YAML pointed at the image this run built, for checking and publishing; optionally package the chart.
+description: Render a Helm chart, Kustomize overlays and plain manifests to YAML pointed at the image this run built, for checking and publishing; optionally package the chart.
 
 inputs:
   image:
@@ -65,9 +71,27 @@ inputs:
     description: The image name the overlays use as a placeholder.
     required: false
     default: ""
+  manifests:
+    description: >-
+      Plain Kubernetes YAML, for repositories without Helm or Kustomize:
+      files or directories, one per line. Each line becomes one rendered
+      file, raw-<file or directory name>.yaml, so names must differ. A
+      directory's .yaml and .yml files are joined in name order, as `kubectl
+      apply -f <dir>` would apply them, so number them when order matters
+      (01-namespace.yaml). Subdirectories aren't read: list each environment
+      on its own line.
+    required: false
+    default: ""
+  manifests-image-name:
+    description: >-
+      The placeholder image name in the plain manifests, usually the same as
+      kustomize-image-name. Every `image:` that is this name, alone or with a
+      :tag or @digest, becomes `image`. Empty checks them as written.
+    required: false
+    default: ""
   output-dir:
     description: >-
-      Directory for helm.yaml, kustomize-<overlay>.yaml and manifests.json.
+      Directory for the rendered files and manifests.json.
       Like every path here: relative to the workspace (the repository root)
       when it has no leading slash, absolute when it has one; a trailing
       slash is optional.
@@ -149,6 +173,8 @@ runs:
         HELM_VALUES: ${{ inputs.helm-values }}
         KUSTOMIZE_OVERLAYS: ${{ inputs.kustomize-overlays }}
         KUSTOMIZE_IMAGE_NAME: ${{ inputs.kustomize-image-name }}
+        MANIFESTS: ${{ inputs.manifests }}
+        MANIFESTS_IMAGE_NAME: ${{ inputs.manifests-image-name }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
         # Helm keeps its state out of the workspace.
         HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
@@ -221,6 +247,53 @@ runs:
           add_to_index "kustomize-$name.yaml" kustomize "${overlay%/}"
           echo "Rendered $overlay -> $OUTPUT_DIR/kustomize-$name.yaml"
         done <<< "$KUSTOMIZE_OVERLAYS"
+
+        # Plain manifests: copied through yq, which also rejects invalid YAML,
+        # with the placeholder image replaced. The files in the repository
+        # aren't changed.
+        if [ -n "${MANIFESTS//[[:space:]]/}" ]; then
+          if ! yq --version 2>&1 | grep -q mikefarah; then
+            echo "::error::Plain manifests need mikefarah/yq v4 (GitHub's Ubuntu runners include it)"
+            exit 1
+          fi
+          # The placeholder alone, or with a :tag or @digest.
+          RE="^$(printf '%s' "$MANIFESTS_IMAGE_NAME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')([:@][^/]*)?\$"
+          export RE
+          match='.. | select(tag == "!!map" and has("image")) | select(.image | tag == "!!str") | select(.image | test(strenv(RE)))'
+        fi
+        while IFS= read -r entry; do
+          [ -n "$entry" ] || continue
+          entry="${entry%/}"
+          name="$(basename "$entry")"
+          if [ -d "$entry" ]; then
+            mapfile -t files < <(find "$entry" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) | LC_ALL=C sort)
+          elif [ -f "$entry" ]; then
+            name="${name%.yaml}" name="${name%.yml}"
+            files=("$entry")
+          else
+            echo "::error::manifests: no such file or directory: $entry"
+            exit 1
+          fi
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::manifests: no .yaml or .yml files in $entry"
+            exit 1
+          fi
+          out="$OUTPUT_DIR/raw-$name.yaml"
+          if [ -e "$out" ]; then
+            echo "::error::Two manifests entries are named $name; rename one so their outputs don't collide"
+            exit 1
+          fi
+          if [ -n "$MANIFESTS_IMAGE_NAME" ]; then
+            yq ea "($match | .image) = strenv(IMAGE)" "${files[@]}" > "$out"
+            if [ "$(yq ea "[$match] | length" "${files[@]}")" = 0 ]; then
+              echo "::warning::No image in $entry is named $MANIFESTS_IMAGE_NAME, so it's checked as written"
+            fi
+          else
+            yq ea '.' "${files[@]}" > "$out"
+          fi
+          add_to_index "raw-$name.yaml" raw "$entry"
+          echo "Rendered $entry -> $out"
+        done <<< "$MANIFESTS"
 
     # Why: the published chart should install exactly the image this run
     # scanned and signed, with no values to remember. So this packages a copy
