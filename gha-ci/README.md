@@ -18,12 +18,13 @@ Lessons from building it, including what happens to an SBOM when an image
 unpacks a JRE from a tarball, are in [LESSONS.md](LESSONS.md).
 
 ```text
- caller workflow (copy/paste, per repo)        shared, by ref (@v1)
- ┌──────────────────────────────┐   ┌────────────────────────────────────────────────────────┐
- │ triggers, permissions,       │   │ meta ──┬── build ──── scan-image (one job per platform)┐│
- │ settings (YAML anchors)      │──▶│        ├── manifests: render, trivy config, kyverno ───┼┼▶ publish
- │ test job (your own)          │   │        └── scan-source: trivy fs ──────────────────────┘│  push, sign, attest,
- └──────────────────────────────┘   └────────────────────────────────────────────────────────┘  chart, sign chart
+ your repository (copy/paste)      shared, by ref (container-ci.yml@v1)
+ ┌─────────────────────────┐       ┌──────────────────────────────────────────┐
+ │ triggers, permissions   │       │ build ─▶ scan the image, per platform ─┐ │
+ │ settings (YAML anchors) │ ────▶ │ render ─▶ trivy config ─▶ kyverno ─────┤ │
+ │ your test job           │       │ trivy fs on the source ────────────────┤ │
+ └─────────────────────────┘       │ publish: push, sign, attest, chart ◀───┘ │
+                                   └──────────────────────────────────────────┘
 ```
 
 A publish run, as GitHub shows it (the scan-image box holds one job per
