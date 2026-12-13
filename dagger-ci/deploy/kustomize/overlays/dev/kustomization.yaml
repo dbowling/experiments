@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dagger-ci-hello-dev
+
+resources:
+  - ../../base
+
+labels:
+  - pairs:
+      app.kubernetes.io/instance: dagger-ci-hello-dev
+      environment: dev
+
+# The Dagger pipeline runs `kustomize edit set image` here with the image it
+# built, so these defaults only matter when you run kustomize by hand. They
+# live in the overlay because base would rename the image before this matches.
+images:
+  - name: dagger-ci-hello
+    newName: ttl.sh/dagger-ci-hello-5c0f9e7a
+    newTag: 0.1.0-dev

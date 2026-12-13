@@ -1,0 +1,24 @@
+# Spread replicas across nodes and give them a little more headroom.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dagger-ci-hello
+spec:
+  template:
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: dagger-ci-hello
+      containers:
+        - name: hello
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi

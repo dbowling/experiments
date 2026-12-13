@@ -1,0 +1,41 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "customManagers": [
+    {
+      "description": "Container images pinned by digest in the dagger-ci Dagger module, written as \"<image>:<tag>\" \"@sha256:<digest>\"",
+      "customType": "regex",
+      "managerFilePatterns": ["/^dagger-ci/ci/src/.+\\.py$/"],
+      "matchStrings": [
+        "\"(?<depName>[a-z0-9.\\-/]+):(?<currentValue>[\\w.\\-]+)\"\\s*\"@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Dagger engine version the dagger-ci module needs",
+      "customType": "regex",
+      "managerFilePatterns": ["/^dagger-ci/dagger\\.json$/"],
+      "matchStrings": ["\"engineVersion\":\\s*\"(?<currentValue>v[\\d.]+)\""],
+      "depNameTemplate": "dagger/dagger",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The CLI the workflow installs (Renovate's github-actions manager reads dagger-for-github's version input) and the module's engine must match, so bump them together",
+      "matchPackageNames": ["dagger/dagger"],
+      "groupName": "dagger"
+    },
+    {
+      "description": "Dagger regenerates the module's Python SDK and lock file; bump the engine instead",
+      "matchFileNames": ["dagger-ci/ci/**"],
+      "matchManagers": ["pep621"],
+      "enabled": false
+    },
+    {
+      "description": "The ttl.sh image in the Kustomize overlays is our own throwaway build, not a dependency",
+      "matchPackageNames": ["ttl.sh/**"],
+      "enabled": false
+    }
+  ]
+}

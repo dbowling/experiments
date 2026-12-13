@@ -1,0 +1,11 @@
+apiVersion: v2
+name: dagger-ci-hello
+description: Tiny hello-world HTTP service, deployed by the dagger-ci experiment.
+type: application
+# The Dagger pipeline overrides both versions at `helm package` time.
+version: 0.1.0
+appVersion: "0.1.0-dev"
+kubeVersion: ">=1.29.0-0"
+keywords:
+  - dagger
+  - example
