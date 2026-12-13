@@ -379,7 +379,8 @@ jobs:
           target: rendered
           fail-on: ${{ inputs.fail-on }}
           trivyignores: ${{ inputs.trivyignores }}
-          output-dir: ${{ runner.temp }}/reports
+          # Next to rendered/, so the artifact holds rendered/ and reports/.
+          output-dir: reports
 
       - name: Kyverno policy check
         if: ${{ !cancelled() && steps.render.outcome == 'success' }}
@@ -396,7 +397,7 @@ jobs:
           name: ${{ needs.meta.outputs.prefix }}-manifests
           path: |
             rendered
-            ${{ runner.temp }}/reports
+            reports
           retention-days: 7
 
   scan-source:
