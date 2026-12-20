@@ -1,0 +1,13 @@
+# actionlint 1.7.12 predates two github.com features these workflows use:
+#   - the self-repository syntax, `uses: $/...` (July 2026), which resolves to
+#     the workflow's own repository at the running commit;
+#   - the job.workflow_* context properties, used for the signer identity.
+# Drop these ignores once actionlint supports both.
+paths:
+  .github/workflows/container-ci.yml:
+    ignore:
+      - 'property "workflow_ref" is not defined'
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+  .github/workflows/gha-ci.yml:
+    ignore:
+      - 'reusable workflow call "\$/[^"]+" at "uses" is not following the format'

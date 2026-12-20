@@ -1,0 +1,335 @@
+# Shared by ref: dbowling/experiments/.github/actions/render-manifests@v1
+#
+# What it's for: a repository's deployment config (a Helm chart, Kustomize
+# overlays, plain manifests) isn't what reaches a cluster; the YAML rendered
+# from it is. This action produces that YAML so the pipeline can check it
+# before anything is deployed (Trivy's Kubernetes misconfiguration scan, then
+# Kyverno policies), and publish it alongside the image. It writes, into
+# `output-dir`:
+#   helm.yaml                  `helm lint --strict`, then `helm template`
+#   kustomize-<overlay>.yaml   `kustomize build`, one file per overlay
+#   raw-<name>.yaml            plain manifests, one file per `manifests` entry
+#   manifests.json             an index: each file, its source (helm,
+#                              kustomize or raw) and the path it came from
+# With `package: true` it also packages the chart for publishing.
+#
+# "The image" is the one this run built, given in `image`: every render points
+# at it, as repo:tag on pull requests and as repo@sha256:digest at publish
+# time, so published manifests pin exactly what was scanned and signed. One
+# call handles one image. A repository with several images calls the shared
+# workflow, and so this action, once per image.
+#
+# How the image gets in. A chart or overlay doesn't know which image a run
+# built, so each names it in a way this action can override:
+#   Helm: the chart's templates build the image reference from three values,
+#     image.repository, image.tag and image.digest, rendering repo@digest when
+#     digest is set and repo:tag otherwise (see the example chart's
+#     templates/_helpers.tpl). This action sets all three with --set-string.
+#   Kustomize: the base uses a placeholder, such as `image: gha-ci-hello`, and
+#     `kustomize-image-name` names it. Before building an overlay, this action
+#     runs `kustomize edit set image <placeholder>=<image>` there. That writes
+#     an `images:` entry, replacing any newName/newTag the overlay set, so the
+#     placeholder becomes the built image. The overlay is restored afterwards.
+#   Plain manifests: the same kind of placeholder, named by
+#     `manifests-image-name`. Every `image:` field that is that name, alone or
+#     with a :tag or @digest, is replaced with the built image (yq). Other
+#     images are left as written, and the source files aren't changed.
+#
+# Used by .github/workflows/container-ci.yml: the `manifests` job renders by
+# tag and checks the result; the `publish` job renders and packages by digest.
+name: Render manifests
+description: Render a Helm chart, Kustomize overlays and plain manifests to YAML pointed at the image this run built, for checking and publishing; optionally package the chart.
+
+inputs:
+  image:
+    description: Image to render, as repo:tag or repo@sha256:digest.
+    required: true
+  version:
+    description: SemVer for the packaged chart's version and appVersion.
+    required: true
+  helm-chart:
+    description: Path to the Helm chart. Empty skips Helm.
+    required: false
+    default: ""
+  helm-release:
+    description: Release name for `helm template`. Defaults to the chart's name.
+    required: false
+    default: ""
+  helm-namespace:
+    description: Namespace for `helm template`. Defaults to the release name.
+    required: false
+    default: ""
+  helm-values:
+    description: Extra values files for lint and template, one per line.
+    required: false
+    default: ""
+  kustomize-overlays:
+    description: Kustomize overlay directories, one per line. Empty skips Kustomize.
+    required: false
+    default: ""
+  kustomize-image-name:
+    description: The image name the overlays use as a placeholder.
+    required: false
+    default: ""
+  manifests:
+    description: >-
+      Plain Kubernetes YAML, for repositories without Helm or Kustomize:
+      files or directories, one per line. Each line becomes one rendered
+      file, raw-<file or directory name>.yaml, so names must differ. A
+      directory's .yaml and .yml files are joined in name order, as `kubectl
+      apply -f <dir>` would apply them, so number them when order matters
+      (01-namespace.yaml). Subdirectories aren't read: list each environment
+      on its own line.
+    required: false
+    default: ""
+  manifests-image-name:
+    description: >-
+      The placeholder image name in the plain manifests, usually the same as
+      kustomize-image-name. Every `image:` that is this name, alone or with a
+      :tag or @digest, becomes `image`. Empty checks them as written.
+    required: false
+    default: ""
+  output-dir:
+    description: >-
+      Directory for the rendered files and manifests.json.
+      Like every path here: relative to the workspace (the repository root)
+      when it has no leading slash, absolute when it has one; a trailing
+      slash is optional.
+    required: false
+    default: rendered
+  package:
+    description: >-
+      "true" packages the chart with `helm package` after rendering, into
+      package-dir. The packaged chart's values.yaml points at `image`, so
+      installing it without overrides deploys exactly that image. Only the
+      publish job sets it.
+    required: false
+    default: "false"
+  package-dir:
+    description: Directory for the packaged chart (<name>-<version>.tgz). Same path rules as output-dir.
+    required: false
+    default: charts
+
+outputs:
+  manifests:
+    description: Directory holding the rendered YAML.
+    value: ${{ inputs.output-dir }}
+  chart-package:
+    description: Path of the packaged chart, when `package` is true.
+    value: ${{ steps.package.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    # Downloads Helm and Kustomize on every run and checks them against the
+    # pinned checksums. There's no cache: it takes about a second on a hosted
+    # runner, and restoring an actions/cache entry takes as long.
+    # To upgrade, change a version and both its checksums, from the release's
+    # checksum file. Renovate proposes the version (see the `# renovate:`
+    # comments); the checksums are updated by hand in that pull request, and
+    # until they are, the check fails.
+    - name: Install Helm and Kustomize
+      shell: bash
+      env:
+        # renovate: datasource=github-releases depName=helm/helm
+        HELM_VERSION: v4.3.3
+        HELM_SHA256_X64: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+        HELM_SHA256_ARM64: 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+        # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize extractVersion=^kustomize/(?<version>.+)$
+        KUSTOMIZE_VERSION: v5.8.3
+        KUSTOMIZE_SHA256_X64: cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+        KUSTOMIZE_SHA256_ARM64: 9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f
+      run: |
+        set -euo pipefail
+        case "$RUNNER_ARCH" in
+          X64) arch=amd64 helm_sha="$HELM_SHA256_X64" kustomize_sha="$KUSTOMIZE_SHA256_X64" ;;
+          ARM64) arch=arm64 helm_sha="$HELM_SHA256_ARM64" kustomize_sha="$KUSTOMIZE_SHA256_ARM64" ;;
+          *) echo "::error::No checksums for runner arch $RUNNER_ARCH"; exit 1 ;;
+        esac
+        bin="$RUNNER_TEMP/bin"
+        mkdir -p "$bin"
+
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz"
+        echo "${helm_sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c --quiet -
+        tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$bin" --strip-components=1 "linux-${arch}/helm"
+
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/kustomize.tgz" \
+          "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_${arch}.tar.gz"
+        echo "${kustomize_sha}  $RUNNER_TEMP/kustomize.tgz" | sha256sum -c --quiet -
+        tar -xzf "$RUNNER_TEMP/kustomize.tgz" -C "$bin" kustomize
+
+        "$bin/helm" version --short
+        echo "kustomize $("$bin/kustomize" version)"
+
+    - name: Render
+      id: render
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+        HELM_CHART: ${{ inputs.helm-chart }}
+        HELM_RELEASE: ${{ inputs.helm-release }}
+        HELM_NAMESPACE: ${{ inputs.helm-namespace }}
+        HELM_VALUES: ${{ inputs.helm-values }}
+        KUSTOMIZE_OVERLAYS: ${{ inputs.kustomize-overlays }}
+        KUSTOMIZE_IMAGE_NAME: ${{ inputs.kustomize-image-name }}
+        MANIFESTS: ${{ inputs.manifests }}
+        MANIFESTS_IMAGE_NAME: ${{ inputs.manifests-image-name }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        # Helm keeps its state out of the workspace.
+        HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
+        HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
+        HELM_DATA_HOME: ${{ runner.temp }}/helm/data
+      run: |
+        set -euo pipefail
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        if [[ "$IMAGE" =~ ^([^@]+)@(sha256:[a-f0-9]{64})$ ]]; then
+          repository="${BASH_REMATCH[1]}" tag="$VERSION" digest="${BASH_REMATCH[2]}"
+        elif [[ "$IMAGE" =~ ^([^@]+):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$ ]]; then
+          repository="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" digest=""
+        else
+          echo "::error::image must be repo:tag or repo@sha256:<digest>, not: $IMAGE"
+          exit 1
+        fi
+        OUTPUT_DIR="${OUTPUT_DIR%/}"
+        mkdir -p "$OUTPUT_DIR"
+        # manifests.json lists what was rendered, for a custom policy command.
+        index="$OUTPUT_DIR/manifests.json"
+        echo '[]' > "$index"
+        add_to_index() {
+          jq --arg file "$1" --arg source "$2" --arg path "$3" \
+            '. + [{file: $file, source: $source, path: $path}]' "$index" > "$index.tmp"
+          mv "$index.tmp" "$index"
+        }
+        {
+          echo "repository=$repository"
+          echo "tag=$tag"
+          echo "digest=$digest"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ -n "$HELM_CHART" ]; then
+          release="${HELM_RELEASE:-$(awk '/^name:/ {print $2; exit}' "$HELM_CHART/Chart.yaml")}"
+          namespace="${HELM_NAMESPACE:-$release}"
+          args=(--set-string "image.repository=$repository" --set-string "image.tag=$tag" --set-string "image.digest=$digest")
+          while IFS= read -r f; do
+            [ -n "$f" ] && args+=(--values "$f")
+          done <<< "$HELM_VALUES"
+          if [ -f "$HELM_CHART/Chart.lock" ]; then
+            helm dependency build "$HELM_CHART"
+          fi
+          helm lint --strict "$HELM_CHART" "${args[@]}"
+          helm template "$release" "$HELM_CHART" --namespace "$namespace" "${args[@]}" > "$OUTPUT_DIR/helm.yaml"
+          add_to_index helm.yaml helm "$HELM_CHART"
+          echo "Rendered $HELM_CHART -> $OUTPUT_DIR/helm.yaml"
+        fi
+
+        while IFS= read -r overlay; do
+          [ -n "$overlay" ] || continue
+          if [ -z "$KUSTOMIZE_IMAGE_NAME" ]; then
+            echo "::error::Set kustomize-image-name to the image name the overlays use"
+            exit 1
+          fi
+          kfile=""
+          for f in kustomization.yaml kustomization.yml Kustomization; do
+            if [ -f "$overlay/$f" ]; then kfile="$overlay/$f"; break; fi
+          done
+          [ -n "$kfile" ] || { echo "::error::No kustomization file in $overlay"; exit 1; }
+          name="$(basename "$overlay")"
+          if [ -e "$OUTPUT_DIR/kustomize-$name.yaml" ]; then
+            echo "::error::Two overlays are named $name; rename one so their outputs don't collide"
+            exit 1
+          fi
+          # Edit, build, then put the kustomization back, so the checkout stays clean.
+          cp "$kfile" "$RUNNER_TEMP/kustomization.orig"
+          (cd "$overlay" && kustomize edit set image "$KUSTOMIZE_IMAGE_NAME=$IMAGE")
+          kustomize build "$overlay" > "$OUTPUT_DIR/kustomize-$name.yaml"
+          cp "$RUNNER_TEMP/kustomization.orig" "$kfile"
+          add_to_index "kustomize-$name.yaml" kustomize "${overlay%/}"
+          echo "Rendered $overlay -> $OUTPUT_DIR/kustomize-$name.yaml"
+        done <<< "$KUSTOMIZE_OVERLAYS"
+
+        # Plain manifests: copied through yq, which also rejects invalid YAML,
+        # with the placeholder image replaced. The files in the repository
+        # aren't changed.
+        if [ -n "${MANIFESTS//[[:space:]]/}" ]; then
+          if ! yq --version 2>&1 | grep -q mikefarah; then
+            echo "::error::Plain manifests need mikefarah/yq v4 (GitHub's Ubuntu runners include it)"
+            exit 1
+          fi
+          # The placeholder alone, or with a :tag or @digest.
+          RE="^$(printf '%s' "$MANIFESTS_IMAGE_NAME" | sed 's/[][\\.^$*+?(){}|]/\\&/g')([:@][^/]*)?\$"
+          export RE
+          match='.. | select(tag == "!!map" and has("image")) | select(.image | tag == "!!str") | select(.image | test(strenv(RE)))'
+        fi
+        while IFS= read -r entry; do
+          [ -n "$entry" ] || continue
+          entry="${entry%/}"
+          name="$(basename "$entry")"
+          if [ -d "$entry" ]; then
+            mapfile -t files < <(find "$entry" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) | LC_ALL=C sort)
+          elif [ -f "$entry" ]; then
+            name="${name%.yaml}" name="${name%.yml}"
+            files=("$entry")
+          else
+            echo "::error::manifests: no such file or directory: $entry"
+            exit 1
+          fi
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::manifests: no .yaml or .yml files in $entry"
+            exit 1
+          fi
+          out="$OUTPUT_DIR/raw-$name.yaml"
+          if [ -e "$out" ]; then
+            echo "::error::Two manifests entries are named $name; rename one so their outputs don't collide"
+            exit 1
+          fi
+          if [ -n "$MANIFESTS_IMAGE_NAME" ]; then
+            yq ea "($match | .image) = strenv(IMAGE)" "${files[@]}" > "$out"
+            if [ "$(yq ea "[$match] | length" "${files[@]}")" = 0 ]; then
+              echo "::warning::No image in $entry is named $MANIFESTS_IMAGE_NAME, so it's checked as written"
+            fi
+          else
+            yq ea '.' "${files[@]}" > "$out"
+          fi
+          add_to_index "raw-$name.yaml" raw "$entry"
+          echo "Rendered $entry -> $out"
+        done <<< "$MANIFESTS"
+
+    # Why: the published chart should install exactly the image this run
+    # scanned and signed, with no values to remember. So this packages a copy
+    # of the chart whose values.yaml points at `image` (by digest at publish
+    # time), with the chart's version and appVersion set to `version`.
+    # Output: <package-dir>/<chart name>-<version>.tgz, also given as the
+    # `chart-package` output. The `publish` job in container-ci.yml then
+    # pushes it to oci://<image>/charts with `helm push`, signs it with
+    # sign-attest, and uploads it in the <app>-release artifact.
+    - name: Package the chart
+      id: package
+      if: inputs.package == 'true' && inputs.helm-chart != ''
+      shell: bash
+      env:
+        HELM_CHART: ${{ inputs.helm-chart }}
+        VERSION: ${{ inputs.version }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        repository: ${{ steps.render.outputs.repository }}
+        tag: ${{ steps.render.outputs.tag }}
+        digest: ${{ steps.render.outputs.digest }}
+        HELM_CACHE_HOME: ${{ runner.temp }}/helm/cache
+        HELM_CONFIG_HOME: ${{ runner.temp }}/helm/config
+        HELM_DATA_HOME: ${{ runner.temp }}/helm/data
+      run: |
+        set -euo pipefail
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        if ! yq --version 2>&1 | grep -q mikefarah; then
+          echo "::error::Packaging needs mikefarah/yq v4 (GitHub's Ubuntu runners include it)"
+          exit 1
+        fi
+        # Package a copy whose default values point at this image.
+        work="$RUNNER_TEMP/chart-package"
+        PACKAGE_DIR="${PACKAGE_DIR%/}"
+        rm -rf "$work" && mkdir -p "$work" "$PACKAGE_DIR"
+        cp -R "$HELM_CHART" "$work/chart"
+        yq -i '.image.repository = strenv(repository) | .image.tag = strenv(tag) | .image.digest = strenv(digest)' "$work/chart/values.yaml"
+        helm package "$work/chart" --version "$VERSION" --app-version "$VERSION" --destination "$PACKAGE_DIR"
+        name="$(awk '/^name:/ {print $2; exit}' "$work/chart/Chart.yaml")"
+        echo "path=$PACKAGE_DIR/$name-$VERSION.tgz" >> "$GITHUB_OUTPUT"

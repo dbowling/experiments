@@ -1,0 +1,5 @@
+{{ include "gha-ci-hello.fullname" . }} runs `hello {{ join " " .Values.args }}` on the schedule "{{ .Values.schedule }}".
+
+Run it now instead of waiting:
+  kubectl -n {{ .Release.Namespace }} create job --from=cronjob/{{ include "gha-ci-hello.fullname" . }} {{ include "gha-ci-hello.fullname" . }}-manual
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "gha-ci-hello.fullname" . }}-manual

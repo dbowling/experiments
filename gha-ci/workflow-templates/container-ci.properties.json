@@ -1,0 +1,7 @@
+{
+  "name": "Container CI (multi-arch, signed)",
+  "description": "Build a multi-arch image, scan it with Trivy, check its Helm and Kustomize manifests with Kyverno, then publish it with cosign signatures and SBOM attestations.",
+  "iconName": "octicon package",
+  "categories": ["Containers", "Dockerfile", "Security"],
+  "filePatterns": ["Dockerfile$", "^Containerfile$"]
+}

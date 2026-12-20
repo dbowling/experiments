@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Overlays set the namespace; this one only keeps `kustomize build base` valid.
+namespace: gha-ci-hello
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: gha-ci-hello
+      app.kubernetes.io/part-of: gha-ci
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+    includeTemplates: true
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - cronjob.yaml
+  - networkpolicy.yaml

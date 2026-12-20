@@ -1,0 +1,16 @@
+# Plain manifests for a staging environment, without Helm or Kustomize: the
+# `manifests` setting in .github/workflows/gha-ci.yml lists this directory,
+# and CI checks its files joined as raw-staging.yaml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gha-ci-hello-staging
+  labels:
+    app.kubernetes.io/name: gha-ci-hello
+    app.kubernetes.io/part-of: gha-ci
+    environment: staging
+    # Enforce the restricted Pod Security Standard.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

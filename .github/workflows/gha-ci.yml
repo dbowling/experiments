@@ -1,0 +1,190 @@
+# ============================================================================
+# COPY/PASTE: the per-repository part of the pipeline.
+#
+# A reusable workflow can't set its caller's triggers, permissions or
+# concurrency, so each repository keeps a small file like this one. The build
+# itself (container-ci.yml) is shared by ref: changes to it reach this
+# repository without anyone editing this file.
+#
+# To adopt it elsewhere, start from gha-ci/workflow-templates/container-ci.yml:
+#   1. Edit the settings block below.
+#   2. Point `uses:` at the shared workflow by commit SHA, with the tag in a
+#      comment (Renovate keeps both current), or at @v1 to take every v1
+#      change automatically.
+#   3. Keep the test job if it suits your language; it's the only
+#      language-specific part.
+# ============================================================================
+name: gha-ci
+
+on:
+  pull_request:
+    paths: &paths
+      - gha-ci/**
+      - .github/workflows/gha-ci.yml
+      - .github/workflows/container-ci.yml
+      - .github/actions/**
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the image and chart to ttl.sh (deleted after 24h)
+        type: boolean
+        default: false
+
+# ---- Settings ----------------------------------------------------------------
+# Everything specific to this repository. A reusable workflow's `with:` can't
+# read `env`, so each value is named once here (&name) and reused below
+# (*name). GitHub has supported YAML anchors in workflows since September 2025.
+env:
+  # Where to publish. ttl.sh is anonymous and deletes everything after 24h.
+  IMAGE: &image ttl.sh/gha-ci-hello-68cdf6dc
+  # The app: build context (holding the Dockerfile) and its uv project.
+  APP_DIR: &app-dir gha-ci/app
+  PYTHON_VERSION: "3.14"
+  # renovate: datasource=github-releases depName=astral-sh/uv
+  UV_VERSION: "0.13.15"
+  PLATFORMS: &platforms linux/amd64,linux/arm64
+  # Smoke test: a short bash script the app team writes, and should change.
+  # This one only fits this CLI. It runs once per platform right after the
+  # build, before any scan or publish, with IMAGE set to a local tag of that
+  # platform's image and PLATFORM to linux/amd64 or linux/arm64 (arm64 runs
+  # under QEMU, so allow for slower startup). Any failing command fails the
+  # Build job, so nothing is scanned or published; the output is in that
+  # job's log under "Smoke test on <platform>". Empty skips it. Examples:
+  #   a CLI:      docker run --rm "$IMAGE" --version
+  #   a web app:  docker run -d --name app -p 8080:8080 "$IMAGE"
+  #               curl -fsS --retry 30 --retry-all-errors --retry-delay 1 \
+  #                 http://localhost:8080/healthz
+  #               docker rm -f app
+  SMOKE_TEST: &smoke-test |
+    out="$(docker run --rm "$IMAGE" --verbose)"
+    echo "$out"
+    test "$(head -n1 <<< "$out")" = "hello world"
+    case "$PLATFORM" in
+      linux/amd64) grep -q 'on x86_64$' <<< "$out" ;;
+      linux/arm64) grep -q 'on aarch64$' <<< "$out" ;;
+    esac
+  # The Helm chart directory, relative to the repository root. Delete it (and
+  # helm-chart under `with:`) if you don't use Helm.
+  HELM_CHART: &helm-chart gha-ci/deploy/helm/gha-ci-hello
+  # Kustomize overlays to render and check: one directory per line, relative
+  # to the repository root, as many as you deploy (dev, test, prod...). Each
+  # is built on its own into kustomize-<folder name>.yaml, checked by Trivy and
+  # Kyverno, and published by digest, so folder names must differ. Delete it
+  # (and kustomize-overlays under `with:`) if you don't use Kustomize.
+  # For example:
+  #   KUSTOMIZE_OVERLAYS: &kustomize-overlays |
+  #     deploy/overlays/dev
+  #     deploy/overlays/test
+  #     deploy/overlays/prod
+  KUSTOMIZE_OVERLAYS: &kustomize-overlays |
+    gha-ci/deploy/kustomize/overlays/dev
+    gha-ci/deploy/kustomize/overlays/prod
+  # The stand-in image name in your Kustomize base. The base can't know which
+  # image a run builds, so it names one:
+  #   containers:
+  #     - name: app
+  #       image: gha-ci-hello     # <- this name
+  # For every overlay, the pipeline runs
+  # `kustomize edit set image gha-ci-hello=<the image it built>`, which
+  # replaces it (and any newName/newTag the overlay sets) with that run's
+  # image: by tag on pull requests, by digest when publishing. It must match
+  # the base exactly; if it doesn't, the overlay renders unchanged.
+  KUSTOMIZE_IMAGE_NAME: &kustomize-image-name gha-ci-hello
+  # Plain Kubernetes YAML, for environments without Helm or Kustomize: files
+  # or directories, one per line, relative to the repository root. Each line
+  # is checked like the Helm and Kustomize output, as raw-<name>.yaml, and
+  # published by digest. A directory's .yaml and .yml files are joined in
+  # name order (number them when order matters, like 01-namespace.yaml), and
+  # its subdirectories aren't read, so list each environment on its own line.
+  # The image named MANIFESTS_IMAGE_NAME (alone, or with a :tag or @digest)
+  # becomes the image this run built; other images stay as written. Delete
+  # both (and manifests, manifests-image-name under `with:`) if you don't
+  # use plain manifests.
+  MANIFESTS: &manifests gha-ci/deploy/raw/staging
+  MANIFESTS_IMAGE_NAME: &manifests-image-name gha-ci-hello
+  # Your repository's own Kyverno policies, checked together with the
+  # organization defaults that come with the shared workflow. One file or
+  # directory per line, relative to the repository root; a directory's YAML
+  # files are all read. They must be Kyverno ValidatingPolicy resources
+  # (policies.kyverno.io/v1). Policies from another repository aren't
+  # supported yet.
+  POLICIES: &policies gha-ci/policies
+  # What the source scan covers, relative to the repository root. Empty or
+  # "." means the whole repository.
+  SOURCE_DIR: &source-dir gha-ci
+  # Severities that fail the Trivy gates. Unfixed vulnerabilities never do.
+  FAIL_ON: &fail-on HIGH,CRITICAL
+# ------------------------------------------------------------------------------
+
+permissions: {}
+
+concurrency:
+  group: gha-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Language-specific: swap this job for your own test runner.
+  test:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: *app-dir
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          working-directory: *app-dir
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Test
+        run: uv run pytest
+
+  # The container pipeline itself. This job calls the shared, reusable
+  # workflow (container-ci.yml) with the settings above. That workflow builds
+  # the multi-arch image, runs the smoke test, scans the image, the rendered
+  # manifests and the source, and, when `publish` is true, pushes, signs and
+  # attests the image and chart. Its jobs appear as "Container / ..." checks.
+  # `needs: test` makes it wait for the unit tests.
+  container:
+    name: Container
+    needs: test
+    # In this repository the shared workflow is in the same commit ($/), so
+    # pull requests test changes to it. Elsewhere, pin it by SHA:
+    #   uses: dbowling/experiments/.github/workflows/container-ci.yml@<commit sha> # v1
+    uses: $/.github/workflows/container-ci.yml
+    # The shared workflow can only use what's granted here.
+    permissions:
+      contents: read
+      security-events: write  # upload Trivy results to code scanning
+      id-token: write         # cosign keyless signing
+      packages: write         # push to ghcr.io (unused with ttl.sh)
+    with:
+      image: *image
+      context: *app-dir
+      platforms: *platforms
+      smoke-test: *smoke-test
+      helm-chart: *helm-chart
+      kustomize-overlays: *kustomize-overlays
+      kustomize-image-name: *kustomize-image-name
+      manifests: *manifests
+      manifests-image-name: *manifests-image-name
+      policies: *policies
+      source-dir: *source-dir
+      fail-on: *fail-on
+      # Pushes to main publish; pull requests never do; a manual run publishes
+      # only when asked.
+      publish: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}

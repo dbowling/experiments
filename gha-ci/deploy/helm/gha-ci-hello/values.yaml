@@ -1,0 +1,77 @@
+# The image values are a contract with the shared workflow: it sets
+# image.repository and image.tag when rendering, and image.digest once the
+# image is published. Keep these three keys if you adapt this chart.
+image:
+  repository: ttl.sh/gha-ci-hello-68cdf6dc
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Takes precedence over tag when set, e.g. "sha256:0123...".
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Arguments passed to the `hello` CLI.
+args:
+  - --name
+  - kubernetes
+
+schedule: "*/30 * * * *"
+# Pause the schedule without deleting anything.
+suspend: false
+concurrencyPolicy: Forbid
+startingDeadlineSeconds: 300
+successfulJobsHistoryLimit: 3
+failedJobsHistoryLimit: 1
+
+job:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 3600
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 200m
+    memory: 64Mi
+
+networkPolicy:
+  # The CLI needs no network at all: deny all ingress and egress.
+  enabled: true
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
