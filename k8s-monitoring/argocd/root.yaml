@@ -1,0 +1,48 @@
+# App of apps: ArgoCD reads argocd/apps from Git and creates one Application per file.
+# `task argocd:install` fills in REVISION (your current branch, or main).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: k8s-monitoring
+  namespace: argocd
+spec:
+  description: Monitoring lab
+  sourceRepos:
+    - https://github.com/dbowling/experiments.git
+    - https://prometheus-community.github.io/helm-charts
+    - https://charts.bitnami.com/bitnami
+    - ghcr.io/prometheus-community/charts
+    - ghcr.io/grafana/helm-charts
+    - gsoci.azurecr.io/charts/giantswarm
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: monitoring}
+    - {server: https://kubernetes.default.svc, namespace: monitoring-personal}
+    - {server: https://kubernetes.default.svc, namespace: argocd}
+    - {server: https://kubernetes.default.svc, namespace: kube-system} # Services for scraping CoreDNS and the kubelet
+  clusterResourceWhitelist:
+    - {group: "*", kind: "*"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lab
+  namespace: argocd
+  labels: {lab: k8s-monitoring}
+spec:
+  project: k8s-monitoring
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  source:
+    repoURL: https://github.com/dbowling/experiments.git
+    targetRevision: REVISION
+    path: k8s-monitoring/argocd/apps
+    kustomize:
+      patches:
+        - target: {kind: Application}
+          patch: |
+            - op: replace
+              path: /spec/sources/0/targetRevision
+              value: REVISION
+  syncPolicy:
+    automated: {prune: false, selfHeal: true}

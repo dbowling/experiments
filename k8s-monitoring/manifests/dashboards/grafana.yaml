@@ -1,0 +1,40 @@
+# Tells grafana-operator about the Grafana that kube-prometheus-stack installed. "external" means the
+# operator doesn't run it, only calls its API.
+apiVersion: grafana.integreatly.org/v1beta1
+kind: Grafana
+metadata:
+  name: kps
+  labels:
+    grafana: kps # what the instanceSelectors below match
+spec:
+  external:
+    url: http://kps-grafana.monitoring.svc.cluster.local/grafana
+    adminUser: {name: grafana-admin, key: admin-user}
+    adminPassword: {name: grafana-admin, key: admin-password}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaFolder
+metadata:
+  name: lab
+spec:
+  instanceSelector:
+    matchLabels: {grafana: kps}
+  title: Lab
+---
+# The chart adds a data source for the official Alertmanager; this one is for the personal Alertmanager
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDatasource
+metadata:
+  name: alertmanager-personal
+spec:
+  instanceSelector:
+    matchLabels: {grafana: kps}
+  uid: alertmanager-personal
+  datasource:
+    name: Alertmanager (personal)
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager-personal.monitoring-personal.svc.cluster.local:9093
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

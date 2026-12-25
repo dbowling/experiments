@@ -1,0 +1,26 @@
+# Thanos Query only: one query endpoint in front of both Prometheus instances. No object storage.
+---
+global:
+  security:
+    allowInsecureImages: true # the chart's word for "not a Bitnami image"
+
+image:
+  registry: quay.io
+  repository: thanos/thanos
+  tag: v0.42.5
+
+query:
+  enabled: true
+  dnsDiscovery:
+    enabled: true
+    sidecarsService: ""
+    sidecarsNamespace: ""
+  stores:
+    - dnssrv+_grpc._tcp.kps-kube-prometheus-stack-thanos-discovery.monitoring.svc.cluster.local
+    - dnssrv+_grpc._tcp.edge-prometheus.monitoring.svc.cluster.local
+  resources:
+    requests: {cpu: 20m, memory: 128Mi}
+    limits: {memory: 1Gi}
+
+queryFrontend:
+  enabled: false

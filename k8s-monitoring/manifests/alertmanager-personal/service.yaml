@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager-personal
+  labels: {app.kubernetes.io/name: alertmanager-personal}
+spec:
+  selector:
+    app.kubernetes.io/name: alertmanager
+    app.kubernetes.io/instance: personal
+  ports:
+    - {name: http-web, port: 9093, targetPort: http-web}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: alertmanager-personal
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: alertmanager-personal}
+  endpoints:
+    - port: http-web

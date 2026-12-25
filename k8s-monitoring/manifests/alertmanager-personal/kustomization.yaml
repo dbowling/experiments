@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring-personal
+resources:
+  - alertmanager.yaml
+  - service.yaml
+  - silence-operator-rbac.yaml
+secretGenerator:
+  # Edit config.yaml and run `task manifests`: the operator reloads Alertmanager within a minute or two
+  - name: alertmanager-personal-config
+    files:
+      - alertmanager.yaml=config.yaml
+generatorOptions:
+  disableNameSuffixHash: true

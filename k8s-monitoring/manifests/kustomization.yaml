@@ -1,0 +1,10 @@
+# Everything that isn't a Helm chart. Needs the CRDs from kube-prometheus-stack and grafana-operator.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - alertmanager-personal
+  - dashboards
+  - edge-prometheus
+  - mailpit
+  - ntfy
+  - probes

@@ -1,0 +1,47 @@
+# The second Prometheus: scrapes only the ingress namespaces, whose metrics are the most numerous.
+# With no ingress controller installed it has nothing to scrape, but Thanos still lists it.
+apiVersion: monitoring.coreos.com/v1
+kind: Prometheus
+metadata:
+  name: edge
+spec:
+  replicas: 1
+  retention: 3d
+  scrapeInterval: 30s
+  evaluationInterval: 30s
+  portName: http-web
+  # Created by the kube-prometheus-stack release
+  serviceAccountName: kps-kube-prometheus-stack-prometheus
+  securityContext:
+    fsGroup: 2000
+    runAsGroup: 2000
+    runAsNonRoot: true
+    runAsUser: 1000
+  serviceMonitorSelector: {}
+  serviceMonitorNamespaceSelector:
+    matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: ["ingress-nginx", "traefik"]
+  alerting:
+    alertmanagers:
+      - name: kps-kube-prometheus-stack-alertmanager
+        namespace: monitoring
+        port: http-web
+        apiVersion: v2
+      - name: alertmanager-personal
+        namespace: monitoring-personal
+        port: http-web
+        apiVersion: v2
+  thanos:
+    image: quay.io/thanos/thanos:v0.42.5
+  resources:
+    requests: {cpu: 20m, memory: 128Mi}
+    limits: {memory: 1Gi}
+  storage:
+    volumeClaimTemplate:
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

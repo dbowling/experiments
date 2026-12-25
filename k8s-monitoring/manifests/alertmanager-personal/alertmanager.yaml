@@ -1,0 +1,29 @@
+# The PERSONAL Alertmanager. The same Prometheus Operator runs it; Prometheus sends it every alert the
+# official one gets (alertingEndpoints in values/kps.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: Alertmanager
+metadata:
+  name: personal
+spec:
+  replicas: 1
+  # To try a newer release than the official one runs, set for example:
+  # version: v0.35.1
+  configSecret: alertmanager-personal-config
+  externalUrl: http://alertmanager-personal.monitoring-personal.svc.cluster.local:9093
+  portName: http-web
+  retention: 120h
+  securityContext:
+    fsGroup: 2000
+    runAsGroup: 2000
+    runAsNonRoot: true
+    runAsUser: 1000
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 256Mi}
+  storage:
+    volumeClaimTemplate:
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

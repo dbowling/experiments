@@ -1,0 +1,5 @@
+# Applies Silences labelled alertmanager=official to the official Alertmanager.
+# Installed in "monitoring". This release also owns the CRDs and the ClusterRole.
+---
+alertmanagerAddress: http://kps-kube-prometheus-stack-alertmanager.monitoring.svc.cluster.local:9093
+silenceSelector: alertmanager=official

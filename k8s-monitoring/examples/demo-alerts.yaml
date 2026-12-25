@@ -1,0 +1,21 @@
+# Two alerts that fire as long as this rule exists. `task demo:on` / `task demo:off`
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: demo-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: demo
+      interval: 15s
+      rules:
+        - alert: DemoWarning
+          expr: vector(1)
+          labels: {severity: warning, namespace: demo}
+          annotations:
+            summary: A demo warning that fires until you remove it
+        - alert: DemoCritical
+          expr: vector(1)
+          labels: {severity: critical, namespace: demo}
+          annotations:
+            summary: A demo critical alert that fires until you remove it

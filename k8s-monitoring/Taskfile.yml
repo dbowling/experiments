@@ -1,0 +1,211 @@
+# https://taskfile.dev - run `task` to list the tasks
+version: "3"
+
+dotenv: [versions.env]
+silent: true
+
+vars:
+  # Every command names its cluster, so a stray `kubectl config use-context` can't send this to a real one.
+  # Another local cluster: task up KUBE_CONTEXT=kind-lab
+  KUBE_CONTEXT: '{{.KUBE_CONTEXT | default "orbstack"}}'
+  K: kubectl --context {{.KUBE_CONTEXT}}
+  H: helm --kube-context {{.KUBE_CONTEXT}}
+  # ADOPT=true lets Helm take over what ArgoCD installed. Without it, Helm refuses.
+  ADOPT: '{{.ADOPT | default ""}}'
+  ADOPT_FLAGS:
+    # Helm 4 also needs --force-conflicts, which Helm 3 doesn't have
+    sh: |
+      if [ -n "{{.ADOPT}}" ]; then
+        case "$(helm version --short)" in v3.*) echo "--take-ownership" ;; *) echo "--take-ownership --force-conflicts" ;; esac
+      fi
+  UP: "{{.H}} upgrade --install --hide-notes --history-max 5 {{.ADOPT_FLAGS}}"
+  # Server-side apply: some of the dashboards are too big for the client-side annotation
+  APPLY: "{{.K}} apply --server-side --force-conflicts --field-manager=k8s-monitoring"
+  AMTOOL: "{{.K}} exec -i -n monitoring-personal alertmanager-personal-0 -c alertmanager -- amtool"
+
+tasks:
+  default: task --list
+
+  up:
+    desc: Install or upgrade everything
+    cmds:
+      - task: preflight
+      - task: namespaces
+      - task: secrets
+      - task: charts
+      - task: manifests
+      - task: wait
+      - task: urls
+
+  preflight:
+    desc: Check the tools, the cluster and possible clashes
+    cmds:
+      - ./scripts/preflight.sh {{.KUBE_CONTEXT}}
+
+  namespaces:
+    internal: true
+    cmds:
+      - "{{.APPLY}} -f namespaces.yaml"
+
+  secrets:
+    desc: Create the Grafana admin password if there isn't one
+    status:
+      - "{{.K}} -n monitoring get secret grafana-admin"
+    cmds:
+      - >-
+        openssl rand -hex 16 | tr -d '\n' | {{.K}} -n monitoring create secret generic grafana-admin
+        --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin
+
+  charts:
+    desc: Install or upgrade the Helm charts
+    cmds:
+      # First, because the others need its CRDs
+      - >-
+        {{.UP}} kps kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts
+        --version {{.KPS_CHART_VERSION}} -n monitoring -f values/kps.yaml --wait --timeout 10m
+      - >-
+        {{.UP}} blackbox-exporter oci://ghcr.io/prometheus-community/charts/prometheus-blackbox-exporter
+        --version {{.BLACKBOX_CHART_VERSION}} -n monitoring -f values/blackbox-exporter.yaml
+      - >-
+        {{.UP}} grafana-operator oci://ghcr.io/grafana/helm-charts/grafana-operator
+        --version {{.GRAFANA_OPERATOR_CHART_VERSION}} -n monitoring -f values/grafana-operator.yaml
+      - >-
+        {{.UP}} silence-operator oci://gsoci.azurecr.io/charts/giantswarm/silence-operator
+        --version {{.SILENCE_OPERATOR_CHART_VERSION}} -n monitoring -f values/silence-operator-official.yaml
+      - >-
+        {{.UP}} silence-operator oci://gsoci.azurecr.io/charts/giantswarm/silence-operator
+        --version {{.SILENCE_OPERATOR_CHART_VERSION}} -n monitoring-personal -f values/silence-operator-personal.yaml
+      - >-
+        {{.UP}} thanos thanos --repo https://charts.bitnami.com/bitnami
+        --version {{.THANOS_CHART_VERSION}} -n monitoring -f values/thanos.yaml
+
+  manifests:
+    desc: Apply everything that isn't a chart (keeps Pushover on if it was enabled)
+    vars:
+      DIR:
+        sh: "{{.K}} -n monitoring-personal get secret pushover >/dev/null 2>&1 && echo manifests-pushover || echo manifests"
+    cmds:
+      - "{{.APPLY}} -k {{.DIR}}"
+
+  wait:
+    desc: Wait until everything is ready
+    cmds:
+      - "{{.K}} -n monitoring rollout status deploy --timeout 5m"
+      - "{{.K}} -n monitoring-personal rollout status deploy --timeout 5m"
+      - "{{.K}} -n monitoring wait prometheus --all --for=condition=Available --timeout 5m"
+      - "{{.K}} -n monitoring wait alertmanager --all --for=condition=Available --timeout 5m"
+      - "{{.K}} -n monitoring-personal wait alertmanager --all --for=condition=Available --timeout 5m"
+
+  status:
+    desc: Show pods, silences and dashboards
+    cmds:
+      - "{{.K}} get pods -n monitoring"
+      - "{{.K}} get pods -n monitoring-personal"
+      - task: silences
+      - "{{.K}} get grafanas,grafanadashboards,grafanadatasources -A"
+
+  urls:
+    desc: Show where everything is (OrbStack makes these work in the Mac's browser)
+    cmds:
+      - |
+        cat <<'EOF'
+        Grafana                http://kps-grafana.monitoring.svc.cluster.local/grafana   (admin / `task password`)
+        Prometheus             http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
+        Edge Prometheus        http://edge-prometheus.monitoring.svc.cluster.local:9090
+        Thanos Query           http://thanos-query.monitoring.svc.cluster.local:9090
+        Alertmanager, official http://kps-kube-prometheus-stack-alertmanager.monitoring.svc.cluster.local:9093
+        Alertmanager, personal http://alertmanager-personal.monitoring-personal.svc.cluster.local:9093
+        Mailpit (email)        http://mailpit.monitoring.svc.cluster.local:8025
+        ntfy                   http://localhost:8090/alerts
+        EOF
+
+  password:
+    desc: Print the Grafana admin password
+    cmds:
+      - "{{.K}} -n monitoring get secret grafana-admin -o go-template='{{`{{index .data \"admin-password\" | base64decode}}{{\"\\n\"}}`}}'"
+
+  forward:ntfy:
+    desc: Serve ntfy on localhost:8090 with a port-forward (if the cluster isn't OrbStack)
+    cmds:
+      - "{{.K}} -n monitoring-personal port-forward svc/ntfy 8090:8090"
+
+  demo:on:
+    desc: Start two test alerts
+    cmds:
+      - "{{.APPLY}} -f examples/demo-alerts.yaml"
+      - echo "Firing in about a minute. ntfy gets them first; the official email waits 30 s to group them."
+
+  demo:off:
+    desc: Stop the test alerts
+    cmds:
+      - "{{.K}} delete --ignore-not-found -f examples/demo-alerts.yaml"
+      - echo "Resolved messages follow in about five minutes, once Alertmanager stops hearing about them."
+
+  silences:
+    desc: List every silence resource and which Alertmanager it targets
+    cmds:
+      - >-
+        {{.K}} get silences.observability.giantswarm.io -A -o custom-columns='ALERTMANAGER:.metadata.labels.alertmanager,NAMESPACE:.metadata.namespace,NAME:.metadata.name,CREATED:.metadata.creationTimestamp,DURATION:.spec.duration,STARTS:.spec.startsAt,ENDS:.spec.endsAt'
+
+  am:check:
+    desc: Check the personal Alertmanager's config file before applying it
+    cmds:
+      - "{{.AMTOOL}} check-config /dev/stdin < manifests/alertmanager-personal/config.yaml"
+
+  am:route:
+    desc: "Show which personal receivers an alert would reach: task am:route -- severity=critical"
+    cmds:
+      - "{{.AMTOOL}} --alertmanager.url=http://localhost:9093 config routes test {{.CLI_ARGS}}"
+
+  pushover:enable:
+    desc: Save your Pushover keys in the cluster and send critical alerts to Pushover
+    interactive: true
+    cmds:
+      - ./scripts/pushover-secret.sh {{.KUBE_CONTEXT}}
+      - task: manifests
+
+  pushover:disable:
+    desc: Stop using Pushover and delete the keys
+    cmds:
+      - "{{.K}} -n monitoring-personal delete secret pushover --ignore-not-found"
+      - task: manifests
+
+  argocd:install:
+    desc: Hand the lab to ArgoCD, following the current Git branch (or REVISION=main)
+    vars:
+      REVISION:
+        sh: echo "${REVISION:-$(git branch --show-current)}"
+    preconditions:
+      - sh: "{{.K}} get crd applications.argoproj.io"
+        msg: ArgoCD isn't installed in {{.KUBE_CONTEXT}}
+      - sh: git ls-remote --exit-code origin "{{.REVISION}}"
+        msg: "{{.REVISION}} isn't on GitHub yet, so ArgoCD couldn't read it. Push it first."
+    cmds:
+      - task: namespaces
+      - task: secrets
+      - sed 's|REVISION$|{{.REVISION}}|' argocd/root.yaml | {{.APPLY}} -f -
+
+  argocd:release:
+    desc: Stop ArgoCD managing the lab, leaving everything running
+    prompt: Delete the ArgoCD Applications (not what they deployed) from {{.KUBE_CONTEXT}}?
+    cmds:
+      # The parent goes first, or it would recreate the others
+      - "{{.K}} -n argocd delete application lab --ignore-not-found --cascade=orphan"
+      - "{{.K}} -n argocd delete applications -l lab=k8s-monitoring --cascade=orphan"
+
+  check:
+    desc: Check the files without a cluster
+    cmds:
+      - ./scripts/check.sh
+
+  down:
+    desc: Uninstall (keeps the namespaces, CRDs and Prometheus and Alertmanager volumes)
+    prompt: Remove the monitoring lab from {{.KUBE_CONTEXT}}?
+    cmds:
+      # The operators must still be running for these, to clear the finalizers
+      - "{{.K}} delete silences.observability.giantswarm.io -A -l alertmanager --timeout 60s || true"
+      - "{{.K}} delete --ignore-not-found -f examples/demo-alerts.yaml || true"
+      - "{{.K}} delete --ignore-not-found --timeout 120s -k manifests || true"
+      - "{{.H}} uninstall silence-operator -n monitoring-personal --ignore-not-found"
+      - "{{.H}} uninstall silence-operator grafana-operator blackbox-exporter thanos kps -n monitoring --ignore-not-found"
+      - echo "Kept the namespaces, the CRDs and the Prometheus and Alertmanager volumes. README.md says how to remove those too."

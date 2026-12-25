@@ -1,0 +1,10 @@
+# "monitoring" is the official stack. "monitoring-personal" is the sandbox.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring-personal

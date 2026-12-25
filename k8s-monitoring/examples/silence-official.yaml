@@ -1,0 +1,17 @@
+# Mutes every demo alert on the official Alertmanager only, for a planned maintenance window
+apiVersion: observability.giantswarm.io/v1alpha2
+kind: Silence
+metadata:
+  name: demo-maintenance
+  namespace: monitoring
+  labels:
+    alertmanager: official # required: picks the Alertmanager
+spec:
+  startsAt: "2030-01-15T02:00:00Z"
+  endsAt: "2030-01-15T06:00:00Z"
+  matchers:
+    - name: namespace
+      value: demo
+    - name: severity
+      value: warning|critical
+      matchType: "=~"

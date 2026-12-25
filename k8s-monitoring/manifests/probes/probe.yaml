@@ -1,0 +1,16 @@
+# Asks the blackbox exporter to fetch each URL. Result: probe_success{instance="<url>"}
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: lab-http
+spec:
+  interval: 60s
+  module: http_2xx
+  prober:
+    url: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://kps-grafana.monitoring.svc.cluster.local/grafana/api/health
+        - http://ntfy.monitoring-personal.svc.cluster.local:8090/v1/health
+        - http://mailpit.monitoring.svc.cluster.local:8025/readyz
