@@ -1,0 +1,20 @@
+# Turns an Alertmanager webhook into a notification: ?template=alerts
+# ntfy's built-in "alertmanager" template works too, but has no priority and lists every timestamp.
+title: |
+  {{- if eq .status "firing" }}🔥 {{ else }}✅ Resolved: {{ end }}
+  {{- with .commonLabels.alertname }}{{ . }}{{ else }}{{ len .alerts }} alerts{{ end }}
+  {{- with .commonLabels.namespace }} ({{ . }}){{ end }}
+message: |
+  {{- range .alerts }}
+  {{- if .annotations.summary }}
+  • {{ .annotations.summary }}
+  {{- else if .annotations.description }}
+  • {{ .annotations.description }}
+  {{- else if .annotations.message }}
+  • {{ .annotations.message }}
+  {{- else }}
+  • {{ .labels.alertname }}
+  {{- end }}
+  {{- end }}
+priority: |
+  {{ if ne .status "firing" }}2{{ else if eq (.commonLabels.severity | default "") "critical" }}5{{ else if eq (.commonLabels.severity | default "") "warning" }}4{{ else }}3{{ end }}

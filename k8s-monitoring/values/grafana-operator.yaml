@@ -1,0 +1,5 @@
+# Only the operator. It manages the Grafana that kube-prometheus-stack installs (manifests/dashboards/grafana.yaml).
+---
+resources:
+  requests: {cpu: 10m, memory: 64Mi}
+  limits: {memory: 512Mi}

@@ -1,0 +1,13 @@
+# Applies Silences labelled alertmanager=personal to the personal Alertmanager.
+# Installed in "monitoring-personal": the chart names everything "silence-operator" whatever the
+# release is called, so a second release needs its own namespace.
+---
+alertmanagerAddress: http://alertmanager-personal.monitoring-personal.svc.cluster.local:9093
+silenceSelector: alertmanager=personal
+
+# Cluster-scoped objects would clash with the official release. The CRDs are shared, and
+# manifests/alertmanager-personal/silence-operator-rbac.yaml binds the existing ClusterRole.
+crds:
+  install: false
+rbac:
+  create: false

@@ -1,0 +1,18 @@
+# Probes URLs from inside the cluster. The targets are Probe resources: see manifests/probes.
+---
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 5s
+      http:
+        preferred_ip_protocol: ip4
+    tcp_connect:
+      prober: tcp
+      timeout: 5s
+serviceMonitor:
+  selfMonitor:
+    enabled: true
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 128Mi}

@@ -1,0 +1,15 @@
+# Mutes DemoWarning on the personal Alertmanager only, for two hours from when it's created
+apiVersion: observability.giantswarm.io/v1alpha2
+kind: Silence
+metadata:
+  name: demo-warning
+  namespace: monitoring-personal
+  labels:
+    alertmanager: personal # required: picks the Alertmanager
+spec:
+  duration: 2h
+  matchers:
+    - name: alertname
+      value: DemoWarning
+    - name: namespace
+      value: demo

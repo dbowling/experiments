@@ -1,0 +1,8 @@
+# manifests/ plus Pushover on the personal Alertmanager. Create the "pushover" Secret first:
+# `task pushover:enable` does both.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../manifests
+components:
+  - ../manifests/alertmanager-personal/pushover

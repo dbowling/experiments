@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lab-thanos
+  namespace: argocd
+  labels: {lab: k8s-monitoring}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: k8s-monitoring
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  sources:
+    # First, so that argocd/root.yaml can set every targetRevision with one patch
+    - repoURL: https://github.com/dbowling/experiments.git
+      targetRevision: main
+      ref: lab
+    - repoURL: https://charts.bitnami.com/bitnami
+      chart: thanos
+      targetRevision: 17.3.1
+      helm:
+        releaseName: thanos # same as in the Taskfile, so ArgoCD adopts what Helm installed
+        valueFiles:
+          - $lab/k8s-monitoring/values/thanos.yaml
+  syncPolicy:
+    automated:
+      # Safe default while you try this out: deleting something from Git doesn't delete it here.
+      prune: false
+      selfHeal: true
+    retry: # CRDs and the operators' webhooks may need a moment on the first sync
+      limit: 10
+      backoff: {duration: 10s, factor: 2, maxDuration: 3m}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true # the CRDs are too big for a client-side apply
+      - SkipDryRunOnMissingResource=true

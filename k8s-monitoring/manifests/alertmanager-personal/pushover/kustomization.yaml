@@ -1,0 +1,18 @@
+# Adds Pushover for critical alerts. ntfy still gets everything.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+secretGenerator:
+  - name: alertmanager-personal-config
+    namespace: monitoring-personal
+    behavior: replace
+    files:
+      - alertmanager.yaml=config.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+patches:
+  - target: {kind: Alertmanager, name: personal}
+    patch: |
+      # Mounts the Secret at /etc/alertmanager/secrets/pushover/
+      - op: add
+        path: /spec/secrets
+        value: [pushover]

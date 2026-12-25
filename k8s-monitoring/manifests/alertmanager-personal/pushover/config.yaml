@@ -1,0 +1,40 @@
+# config.yaml from the directory above, plus Pushover for critical alerts
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: ntfy
+  group_by: [alertname, namespace]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    # Watchdog always fires, on purpose: it proves the pipeline works
+    - matchers: ['alertname = "Watchdog"']
+      receiver: "null"
+    - matchers: ['severity = "critical"']
+      receiver: pushover
+      continue: true # keep going, so ntfy gets it as well
+    - matchers: ['severity = "critical"']
+      receiver: ntfy
+
+inhibit_rules:
+  - source_matchers: ['severity = "critical"']
+    target_matchers: ['severity =~ "warning|info"']
+    equal: [alertname, namespace]
+
+receivers:
+  - name: "null"
+  - name: ntfy
+    webhook_configs:
+      # /alerts is the ntfy topic; template=alerts is manifests/ntfy/alerts.yml
+      - url: http://ntfy.monitoring-personal.svc.cluster.local:8090/alerts?template=alerts
+        send_resolved: true
+  - name: pushover
+    pushover_configs:
+      - user_key_file: /etc/alertmanager/secrets/pushover/user-key
+        token_file: /etc/alertmanager/secrets/pushover/token
+        send_resolved: true
+        # The default for firing alerts is 2 (emergency), which repeats every minute until you
+        # acknowledge it. 1 is high priority: it ignores quiet hours but sounds once.
+        priority: '{{ if eq .Status "firing" }}1{{ else }}-1{{ end }}'

@@ -1,0 +1,8 @@
+# https://docs.ntfy.sh/config/
+# Browsers only allow notifications on HTTPS or localhost, so the web app is served on localhost.
+base-url: "http://localhost:8090"
+listen-http: ":8080"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "72h"
+template-dir: "/etc/ntfy/templates"
+# There is no login: anyone who can reach the port can read and publish. Turn on auth before exposing it.

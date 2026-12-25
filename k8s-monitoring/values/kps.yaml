@@ -1,0 +1,159 @@
+# kube-prometheus-stack: Prometheus Operator, Prometheus, the OFFICIAL Alertmanager, Grafana,
+# node-exporter and kube-state-metrics.
+---
+defaultRules:
+  disabled:
+    InfoInhibitor: true
+
+crds:
+  # Helm doesn't upgrade CRDs by itself; this job does
+  upgradeJob:
+    enabled: true
+    forceConflicts: true
+
+## The official Alertmanager
+alertmanager:
+  config:
+    global:
+      resolve_timeout: 5m
+    receivers:
+      - name: email-alert
+        email_configs:
+          - &email
+            to: platform-team@example.com
+            from: alertmanager@example.com
+            # Mailpit, a fake inbox (manifests/mailpit), stands in for the real mail relay
+            smarthost: mailpit.monitoring.svc.cluster.local:1025
+            require_tls: false
+            send_resolved: true
+      - name: demo-email-alert
+        email_configs:
+          - <<: *email
+            to: demo-team@example.com
+    route:
+      group_by: ["job"]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      receiver: email-alert
+      routes:
+        # One route per environment namespace
+        - matchers:
+            - namespace = "demo"
+          receiver: demo-email-alert
+
+  alertmanagerSpec:
+    externalUrl: http://kps-kube-prometheus-stack-alertmanager.monitoring.svc.cluster.local:9093
+    storage:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+    resources:
+      requests: {cpu: 10m, memory: 64Mi}
+      limits: {memory: 256Mi}
+
+prometheusOperator:
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+prometheus:
+  thanosService:
+    enabled: true
+  prometheusSpec:
+    externalUrl: http://kps-kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
+    retention: 3d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+    resources:
+      requests: {cpu: 50m, memory: 512Mi}
+      limits: {memory: 2Gi}
+    thanos:
+      image: quay.io/thanos/thanos:v0.42.5
+
+    # Send every alert to BOTH Alertmanagers. Setting this list replaces the chart's default entry,
+    # so the official one has to be named here too.
+    alertingEndpoints:
+      - name: kps-kube-prometheus-stack-alertmanager
+        namespace: monitoring
+        port: http-web
+        pathPrefix: /
+        apiVersion: v2
+      - name: alertmanager-personal
+        namespace: monitoring-personal
+        port: http-web
+        pathPrefix: /
+        apiVersion: v2
+
+    # Pick up monitors, probes and rules from any namespace, whatever their labels
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    # The ingress namespaces belong to the second Prometheus (manifests/edge-prometheus)
+    serviceMonitorNamespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["ingress-nginx", "traefik"]
+
+grafana:
+  admin:
+    # Created by `task secrets`, so the password is never in Git or on a command line
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  # The volume is ReadWriteOnce: stop the old pod before starting the new one
+  deploymentStrategy:
+    type: Recreate
+  grafana.ini:
+    server:
+      root_url: http://kps-grafana.monitoring.svc.cluster.local/grafana
+      serve_from_sub_path: true
+    smtp:
+      enabled: true
+      host: mailpit.monitoring.svc.cluster.local:1025
+      from_address: grafana@example.com
+      from_name: Lab Grafana
+  sidecar:
+    datasources:
+      # Query both Prometheus instances through Thanos
+      url: http://thanos-query.monitoring:9090/
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+  persistence:
+    enabled: true
+    type: pvc
+    accessModes: ["ReadWriteOnce"]
+    size: 1Gi
+  serviceMonitor:
+    enabled: true
+    path: /grafana/metrics
+  resources:
+    requests: {cpu: 20m, memory: 256Mi}
+    limits: {memory: 1Gi}
+
+prometheus-node-exporter:
+  # Local VMs often don't mount / as shared, and the exporter's pod then can't start
+  hostRootFsMount:
+    enabled: false
+
+## The control plane isn't scrapable here (nor on most managed clusters); leaving these on causes false alarms
+kubeControllerManager:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubeScheduler:
+  enabled: false

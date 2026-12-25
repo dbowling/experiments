@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: edge-prometheus
+spec:
+  selector:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/instance: edge
+  ports:
+    - name: http-web
+      port: 9090
+      targetPort: http-web
+    - name: grpc # the Thanos sidecar
+      port: 10901
+      targetPort: grpc
