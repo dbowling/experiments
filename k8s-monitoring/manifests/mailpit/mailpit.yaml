@@ -5,6 +5,7 @@ metadata:
   name: mailpit
   labels: {app.kubernetes.io/name: mailpit}
 spec:
+  replicas: 1
   selector:
     matchLabels: {app.kubernetes.io/name: mailpit}
   template:

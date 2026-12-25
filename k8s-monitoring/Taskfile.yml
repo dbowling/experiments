@@ -10,9 +10,18 @@ vars:
   KUBE_CONTEXT: '{{.KUBE_CONTEXT | default "orbstack"}}'
   K: kubectl --context {{.KUBE_CONTEXT}}
   H: helm --kube-context {{.KUBE_CONTEXT}}
-  UP: "{{.H}} upgrade --install --hide-notes --history-max 5"
+  # ADOPT=true lets Helm take over what ArgoCD installed. Without it, Helm refuses.
+  ADOPT: '{{.ADOPT | default ""}}'
+  ADOPT_FLAGS:
+    # Helm 4 also needs --force-conflicts, which Helm 3 doesn't have
+    sh: |
+      if [ -n "{{.ADOPT}}" ]; then
+        case "$(helm version --short)" in v3.*) echo "--take-ownership" ;; *) echo "--take-ownership --force-conflicts" ;; esac
+      fi
+  UP: "{{.H}} upgrade --install --hide-notes --history-max 5 {{.ADOPT_FLAGS}}"
   # Server-side apply: some of the dashboards are too big for the client-side annotation
-  APPLY: "{{.K}} apply --server-side --field-manager=k8s-monitoring"
+  APPLY: "{{.K}} apply --server-side --force-conflicts --field-manager=k8s-monitoring"
+  AMTOOL: "{{.K}} exec -i -n monitoring-personal alertmanager-personal-0 -c alertmanager -- amtool"
 
 tasks:
   default: task --list
@@ -124,18 +133,29 @@ tasks:
     desc: Start two test alerts
     cmds:
       - "{{.APPLY}} -f examples/demo-alerts.yaml"
-      - echo "Firing in about a minute. ntfy gets them first; the official email waits 30 s to group."
+      - echo "Firing in about a minute. ntfy gets them first; the official email waits 30 s to group them."
 
   demo:off:
     desc: Stop the test alerts
     cmds:
       - "{{.K}} delete --ignore-not-found -f examples/demo-alerts.yaml"
+      - echo "Resolved messages follow in about five minutes, once Alertmanager stops hearing about them."
 
   silences:
     desc: List every silence resource and which Alertmanager it targets
     cmds:
       - >-
         {{.K}} get silences.observability.giantswarm.io -A -o custom-columns='ALERTMANAGER:.metadata.labels.alertmanager,NAMESPACE:.metadata.namespace,NAME:.metadata.name,CREATED:.metadata.creationTimestamp,DURATION:.spec.duration,STARTS:.spec.startsAt,ENDS:.spec.endsAt'
+
+  am:check:
+    desc: Check the personal Alertmanager's config file before applying it
+    cmds:
+      - "{{.AMTOOL}} check-config /dev/stdin < manifests/alertmanager-personal/config.yaml"
+
+  am:route:
+    desc: "Show which personal receivers an alert would reach: task am:route -- severity=critical"
+    cmds:
+      - "{{.AMTOOL}} --alertmanager.url=http://localhost:9093 config routes test {{.CLI_ARGS}}"
 
   pushover:enable:
     desc: Save your Pushover keys in the cluster and send critical alerts to Pushover
@@ -179,7 +199,7 @@ tasks:
       - ./scripts/check.sh
 
   down:
-    desc: Uninstall (keeps the namespaces, volumes and CRDs)
+    desc: Uninstall (keeps the namespaces, CRDs and Prometheus and Alertmanager volumes)
     prompt: Remove the monitoring lab from {{.KUBE_CONTEXT}}?
     cmds:
       # The operators must still be running for these, to clear the finalizers
@@ -188,4 +208,4 @@ tasks:
       - "{{.K}} delete --ignore-not-found --timeout 120s -k manifests || true"
       - "{{.H}} uninstall silence-operator -n monitoring-personal --ignore-not-found"
       - "{{.H}} uninstall silence-operator grafana-operator blackbox-exporter thanos kps -n monitoring --ignore-not-found"
-      - echo "Kept the namespaces, volumes and CRDs. README.md says how to remove those too."
+      - echo "Kept the namespaces, the CRDs and the Prometheus and Alertmanager volumes. README.md says how to remove those too."

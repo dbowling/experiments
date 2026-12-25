@@ -36,9 +36,28 @@
       "matchStrings": ["\"engineVersion\":\\s*\"(?<currentValue>v[\\d.]+)\""],
       "depNameTemplate": "dagger/dagger",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "description": "k8s-monitoring: Helm chart versions, each under a `# renovate:` comment",
+      "customType": "regex",
+      "managerFilePatterns": ["/^k8s-monitoring/versions\\.env$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?\\s*\\n[A-Z_]+=(?<currentValue>\\S+)"
+      ]
     }
   ],
+  "argocd": {
+    "managerFilePatterns": ["/^k8s-monitoring/argocd/.+\\.yaml$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^k8s-monitoring/manifests/.+\\.yaml$/"]
+  },
   "packageRules": [
+    {
+      "description": "k8s-monitoring pins each chart in versions.env and again in its ArgoCD Application; move them together (`task check` compares them)",
+      "matchFileNames": ["k8s-monitoring/versions.env", "k8s-monitoring/argocd/**"],
+      "groupName": "k8s-monitoring charts"
+    },
     {
       "description": "One pull request for all action updates",
       "matchManagers": ["github-actions"],

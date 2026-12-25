@@ -10,4 +10,4 @@ read -rsp "Pushover app token: " token; echo
 
 kubectl --context "$context" -n monitoring-personal create secret generic pushover --dry-run=client -o yaml \
   --from-file=user-key=<(printf %s "$user_key") --from-file=token=<(printf %s "$token") |
-  kubectl --context "$context" apply --server-side --field-manager=k8s-monitoring -f -
+  kubectl --context "$context" apply --server-side --force-conflicts --field-manager=k8s-monitoring -f -

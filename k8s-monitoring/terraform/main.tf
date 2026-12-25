@@ -2,13 +2,13 @@
 # Use one or the other in a cluster, not both.
 
 provider "kubernetes" {
-  config_path    = "~/.kube/config"
+  config_path    = var.kubeconfig
   config_context = var.kube_context
 }
 
 provider "helm" {
   kubernetes = {
-    config_path    = "~/.kube/config"
+    config_path    = var.kubeconfig
     config_context = var.kube_context
   }
 }
@@ -123,9 +123,12 @@ resource "kubernetes_manifest" "argocd_manifests" {
       name      = "lab-manifests"
       namespace = "argocd"
       labels    = { lab = "k8s-monitoring" }
+      # `terraform destroy` then waits for ArgoCD to remove the resources while the operators still
+      # run. Otherwise their finalizers would block the deletion of the namespaces.
+      finalizers = ["resources-finalizer.argocd.argoproj.io"]
     }
     spec = {
-      project = "default"
+      project = var.argocd_project
       destination = {
         server    = "https://kubernetes.default.svc"
         namespace = "monitoring"
