@@ -447,6 +447,7 @@ If ArgoCD manages the lab, run `task argocd:release` and `task up ADOPT=true` fi
 ```console
 kubectl delete namespace monitoring monitoring-personal
 kubectl get crd -o name | grep -E '(monitoring.coreos.com|integreatly.org|giantswarm.io)$' | xargs kubectl delete
+kubectl delete service -n kube-system kps-kube-prometheus-stack-kubelet # made by the Prometheus Operator
 ```
 
 Always remove `Silence` and `Grafana*` resources while their operators still run, as `task down` does. The operators have to confirm each deletion, and without them the namespace gets stuck in `Terminating`.
